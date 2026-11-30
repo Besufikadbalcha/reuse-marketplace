@@ -270,3 +270,184 @@ test('invalid title sort variants are rejected', function (string $sort) {
     'descending' => 'title_desc',
     'suffixed' => 'title_asc-extra',
 ]);
+
+test('search matches uppercase partial terms inside words', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+
+    $matching = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Handmade Sofa', 'description' => 'A sturdy item.']);
+
+    Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Wooden Table', 'description' => 'A dining item.']);
+
+    $response = $this->get(route('home', ['q' => 'MADE']))->assertOk();
+
+    expect($response['products']->pluck('id')->all())->toBe([$matching->id]);
+
+    $response->assertSee('Handmade Sofa');
+});
+
+test('whitespace only searches behave as an unfiltered landing page', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+
+    $older = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Older Item', 'created_at' => now()->subDay()]);
+
+    $newer = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Newer Item', 'created_at' => now()]);
+
+    $response = $this->get(route('home', ['q' => " \t\n "]))->assertOk();
+
+    expect($response['filters']['q'])->toBe('');
+    expect($response['isLandingPage'])->toBeTrue();
+    expect($response['products']->pluck('id')->all())->toBe([$newer->id, $older->id]);
+});
+
+test('search treats reordered and repeated terms as the same term set', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+
+    $matching = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Leather Sofa', 'description' => 'Restored seating.']);
+
+    Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Leather Chair', 'description' => 'Restored seating.']);
+
+    foreach (['sofa leather', 'leather sofa', 'leather leather sofa'] as $search) {
+        $response = $this->get(route('home', ['q' => $search]))->assertOk();
+
+        expect($response['products']->pluck('id')->all())->toBe([$matching->id]);
+    }
+});
+
+test('relevance ordering breaks equal scores by newest creation time then highest id', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+    $sameTime = now()->subHour();
+
+    $lowerId = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Classic Chair',
+            'description' => 'A sturdy item.',
+            'created_at' => $sameTime,
+        ]);
+
+    $higherId = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Antique Chair',
+            'description' => 'A sturdy item.',
+            'created_at' => $sameTime,
+        ]);
+
+    $newest = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Vintage Chair',
+            'description' => 'A sturdy item.',
+            'created_at' => now(),
+        ]);
+
+    $response = $this->get(route('home', ['q' => 'chair']))->assertOk();
+
+    expect($response['products']->pluck('id')->all())->toBe([$newest->id, $higherId->id, $lowerId->id]);
+});
+
+test('relevance gives a modest boost to title prefix matches', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+    $matchingCategory = Category::factory()->create(['name' => 'Sofas']);
+
+    $descriptionMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Seat Cushion',
+            'description' => 'A soft sofa cushion.',
+        ]);
+
+    $categoryMatch = Product::factory()
+        ->for($matchingCategory, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Comfortable Seat',
+            'description' => 'A sturdy item.',
+        ]);
+
+    $midWordMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Comfy Sofa',
+            'description' => 'A sturdy item.',
+            'created_at' => now(),
+        ]);
+
+    $prefixMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Sofa Chair',
+            'description' => 'A sturdy item.',
+            'created_at' => now()->subDay(),
+        ]);
+
+    $response = $this->get(route('home', ['q' => 'sofa']))->assertOk();
+
+    expect($response['products']->pluck('id')->all())->toBe([
+        $prefixMatch->id,
+        $midWordMatch->id,
+        $categoryMatch->id,
+        $descriptionMatch->id,
+    ]);
+});
+
+test('catalog rejects array search queries', function () {
+    $this->get(route('home', ['q' => ['sofa']]))
+        ->assertRedirect(route('home'))
+        ->assertSessionHasErrors('q');
+});
+
+test('catalog rejects search queries longer than 100 characters', function () {
+    $this->get(route('home', ['q' => str_repeat('a', 101)]))
+        ->assertRedirect(route('home'))
+        ->assertSessionHasErrors('q');
+});
+
+test('catalog result count is an accessible polite live region', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+
+    Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Sofa Chair']);
+
+    $this->get(route('home', ['q' => 'sofa']))
+        ->assertOk()
+        ->assertSee('Showing 1 to 1 of 1 items')
+        ->assertSee('aria-live="polite"', false)
+        ->assertSee('data-results-announcement', false)
+        ->assertSee('data-message="'.e(__('Showing 1 to 1 of 1 items')).'"', false);
+});
+
+test('empty catalog results expose a polite result-count announcement', function () {
+    $this->get(route('home', ['q' => 'missing']))
+        ->assertOk()
+        ->assertSee('No products found')
+        ->assertSee('data-results-announcement', false)
+        ->assertSee('role="status"', false)
+        ->assertSee('data-message="'.e(__('Showing 0 to 0 of 0 items')).'"', false);
+});

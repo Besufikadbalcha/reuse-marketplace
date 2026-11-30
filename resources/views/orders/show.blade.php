@@ -19,6 +19,7 @@
                 <div><dt class="text-forest-700 dark:text-mint-100/70">{{ __('When to pay') }}</dt><dd class="mt-1 font-semibold text-forest-900 dark:text-white">{{ $order->isCashOnDelivery() ? __('When the product is delivered to you.') : __('When you collect the item from the seller.') }}</dd></div>
             </dl>
             <p class="mt-4 text-base text-forest-700 dark:text-mint-100/70">{{ __('No online payment is needed.') }}</p>
+            <p class="mt-2 text-sm text-forest-700 dark:text-mint-100/70">{{ __('Placing this order did not charge you. Pay cash only at handover.') }}</p>
         </x-alert>
     @elseif (session('status'))
         <x-alert class="mb-6">{{ __(session('status')) }}</x-alert>
@@ -26,6 +27,19 @@
     @if ($errors->any())
         <x-alert type="error" class="mb-6">{{ $errors->first() }}</x-alert>
     @endif
+
+    @php
+        $currentStep = match ($order->items->first()?->fulfillmentStatus()) {
+            App\Models\OrderItem::FULFILLMENT_PENDING, App\Models\OrderItem::FULFILLMENT_REJECTED => 2,
+            App\Models\OrderItem::FULFILLMENT_CONFIRMED => 3,
+            App\Models\OrderItem::FULFILLMENT_READY_FOR_PICKUP, App\Models\OrderItem::FULFILLMENT_OUT_FOR_DELIVERY => 4,
+            App\Models\OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION, App\Models\OrderItem::FULFILLMENT_DISPUTED => 5,
+            App\Models\OrderItem::FULFILLMENT_COMPLETED => 6,
+            default => 1,
+        };
+    @endphp
+
+    <x-order-progress :current="$currentStep" class="mb-6" />
 
     <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <section class="grid content-start gap-6 rounded-[1.75rem] border border-white/70 bg-white/65 p-6 shadow-soft backdrop-blur-2xl dark:border-white/10 dark:bg-forest-950/70 sm:p-8">
@@ -63,6 +77,8 @@
                                 <x-badge :tone="$itemTone">{{ $item->fulfillmentStatusLabel() }}</x-badge>
                             </div>
 
+                            <x-order-next-action :item="$item" />
+
                             <div class="mt-4 grid gap-2 rounded-xl bg-white/70 p-3 text-xs text-forest-800 dark:bg-forest-950/40 dark:text-mint-100/80">
                                 <p><span class="font-semibold">{{ __('Payment:') }}</span> {{ __('Cash only, paid at handover. No online payment is collected.') }}</p>
                                 <p><span class="font-semibold">{{ __('Seller cash received:') }}</span> {{ $item->seller_cash_received_at?->format('Y-m-d H:i') ?? __('Not recorded yet') }}</p>
@@ -80,11 +96,20 @@
                                             <x-button type="submit" class="w-auto">{{ __('I received this item') }}</x-button>
                                         </form>
                                     @endif
+
+                                    @if (collect($reviewableItemIds ?? [])->contains($item->id))
+                                        @if (isset($reviewIdsByItem[$item->id]))
+                                            <x-button as="a" href="{{ route('reviews.edit', $reviewIdsByItem[$item->id]) }}" variant="ghost" compact class="w-auto">{{ __('Edit review') }}</x-button>
+                                        @else
+                                            <x-button as="a" href="{{ route('reviews.create', [$order, $item]) }}" variant="ghost" compact class="w-auto">{{ __('Review seller') }}</x-button>
+                                        @endif
+                                    @endif
                                 </div>
 
                                 @if ($item->canBuyerReportProblem())
                                     <details class="mt-4 rounded-xl border border-sage-200 p-3 dark:border-white/10">
                                         <summary class="cursor-pointer text-sm font-semibold text-forest-900 dark:text-white">{{ __('Report a problem') }}</summary>
+                                        <p class="mt-2 text-xs text-sage-700 dark:text-mint-100/70">{{ __('If the item does not arrive or you cannot collect it, use Report a problem. Do not confirm receipt until you have the item.') }}</p>
                                         <form method="POST" action="{{ route('orders.items.report-problem', [$order, $item]) }}" class="mt-3 grid gap-3">
                                             @csrf
                                             <label class="text-xs text-sage-700 dark:text-mint-100/70" for="reason-{{ $item->id }}">{{ __('Describe the issue for admin review. Do not include sensitive payment details.') }}</label>
@@ -150,7 +175,7 @@
             <div class="flex items-center justify-between gap-4 text-sm"><span class="text-sage-700 dark:text-mint-100/70">{{ __('Fulfillment') }}</span><span class="text-right font-medium text-forest-900 dark:text-white">{{ $order->fulfillmentLabel() }}</span></div>
             <div class="flex items-center justify-between gap-4 text-sm"><span class="text-sage-700 dark:text-mint-100/70">{{ __('Payment') }}</span><span class="text-right font-medium text-forest-900 dark:text-white">{{ __('Cash only at handover') }}</span></div>
             <div class="flex items-center justify-between gap-4 border-t border-sage-200 pt-4 text-sm dark:border-white/10"><span class="text-sage-700 dark:text-mint-100/70">{{ __('Total') }}</span><span class="text-base font-semibold text-forest-900 dark:text-white">{{ $order->formattedTotal() }}</span></div>
-            <p class="text-xs text-sage-700 dark:text-mint-100/70">{{ __('Orders are completed only after cash is recorded and you confirm receipt. If there is a problem, report it for admin review.') }}</p>
+            <p class="text-xs text-sage-700 dark:text-mint-100/70">{{ __('The seller records cash received, then your confirmation completes the order. If there is a problem, report it for admin review instead of confirming receipt.') }}</p>
         </aside>
     </div>
 @endsection

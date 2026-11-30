@@ -4,15 +4,21 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\ProductIndexRequest;
 use App\Models\Category;
+use App\Models\Favorite;
 use App\Models\Location;
+use App\Models\Offer;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProductPromotion;
 use App\Models\PromotionPackage;
+use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
 
 class ProductController extends Controller
@@ -42,8 +48,10 @@ class ProductController extends Controller
         return $this->catalog($request, $category);
     }
 
-    public function show(string $slug): View
+    public function show(Request $request, string $slug): View
     {
+        Offer::releaseExpiredHolds();
+
         $product = Product::query()
             ->publiclyVisible()
             ->with([
@@ -55,15 +63,41 @@ class ProductController extends Controller
             ->where('slug', $slug)
             ->firstOrFail();
 
-        $similarProducts = Product::query()
+        $recentlyViewedIds = collect($request->session()->get('recently_viewed_products', []))
+            ->filter(fn (mixed $id): bool => is_numeric($id))
+            ->map(fn (mixed $id): int => (int) $id)
+            ->reject(fn (int $id): bool => $id === (int) $product->id)
+            ->prepend((int) $product->id)
+            ->slice(0, 12)
+            ->values()
+            ->all();
+
+        $request->session()->put('recently_viewed_products', $recentlyViewedIds);
+
+        $recentlyViewedProductIds = array_values(array_diff($recentlyViewedIds, [(int) $product->id]));
+        $recentlyViewedPositions = array_flip($recentlyViewedProductIds);
+
+        $recentlyViewed = Product::query()
+            ->whereKey($recentlyViewedProductIds)
             ->availableForPurchase()
-            ->whereKeyNot($product->id)
             ->with([
                 'category',
                 'seller',
                 'images' => fn (HasMany $query) => $query->orderBy('sort_order'),
             ])
-            ->orderByRaw('CASE WHEN category_id = ? THEN 0 ELSE 1 END', [$product->category_id])
+            ->get()
+            ->sortBy(fn (Product $viewedProduct): int => $recentlyViewedPositions[(int) $viewedProduct->id] ?? PHP_INT_MAX)
+            ->values();
+
+        $similarProducts = Product::query()
+            ->availableForPurchase()
+            ->whereKeyNot($product->id)
+            ->where('category_id', $product->category_id)
+            ->with([
+                'category',
+                'seller',
+                'images' => fn (HasMany $query) => $query->orderBy('sort_order'),
+            ])
             ->orderByRaw('CASE WHEN condition = ? THEN 0 WHEN condition = ? THEN 1 WHEN condition = ? THEN 2 WHEN condition = ? THEN 3 ELSE 4 END', [
                 Product::CONDITION_NEW,
                 Product::CONDITION_LIKE_NEW,
@@ -75,14 +109,83 @@ class ProductController extends Controller
             ->limit(4)
             ->get();
 
-        $isOwnProduct = $product->isOwnedBy(auth()->user());
+        $isOwnProduct = $product->isOwnedBy($request->user());
+        $user = $request->user();
+        $productIsAvailable = Product::query()->availableForPurchase()->whereKey($product->id)->exists();
+        $activeOffer = null;
+
+        if ($user !== null && ! $isOwnProduct) {
+            $activeOffer = Offer::query()
+                ->where('buyer_id', $user->id)
+                ->where('product_id', $product->id)
+                ->where(function (Builder $query): void {
+                    $query->whereIn('status', [Offer::STATUS_PENDING, Offer::STATUS_AWAITING_BUYER])
+                        ->orWhere(function (Builder $query): void {
+                            $query->where('status', Offer::STATUS_ACCEPTED)
+                                ->whereNull('accepted_order_id');
+                        });
+                })
+                ->with('product')
+                ->latest()
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        $canCheckoutOffer = $activeOffer !== null
+            && $user !== null
+            && $activeOffer->isCheckoutReadyFor($user)
+            && $product->reservation_token === $activeOffer->checkout_hold_token;
+        $canPurchase = ! $isOwnProduct && $productIsAvailable;
+        $canOffer = $user !== null && ! $isOwnProduct && $activeOffer === null && $productIsAvailable;
+        $messageSellerOrder = $this->messageSellerOrder($product, $user);
+        $isFavorite = $user !== null && Favorite::query()
+            ->where('user_id', $user->id)
+            ->where('product_id', $product->id)
+            ->exists();
+        $favoriteProductIds = $user === null
+            ? []
+            : Favorite::query()
+                ->where('user_id', $user->id)
+                ->pluck('product_id')
+                ->map(fn (mixed $productId): int => (int) $productId)
+                ->all();
+
+        $badgeSellers = collect([$product->seller])
+            ->merge($similarProducts->pluck('seller'))
+            ->merge($recentlyViewed->pluck('seller'))
+            ->filter()
+            ->unique('id')
+            ->values();
+        $trustBadgesBySellerId = User::trustBadgesForSellers($badgeSellers);
 
         return view('products.show', [
             'product' => $product,
-            'canPurchase' => ! $isOwnProduct && Product::query()->availableForPurchase()->whereKey($product->id)->exists(),
+            'canPurchase' => $canPurchase,
             'isOwnProduct' => $isOwnProduct,
+            'activeOffer' => $activeOffer,
+            'canOffer' => $canOffer,
+            'canCheckoutOffer' => $canCheckoutOffer,
+            'canMessageSeller' => $user !== null && ! $isOwnProduct && ($canPurchase || $activeOffer !== null || $messageSellerOrder !== null),
+            'messageSellerOrder' => $messageSellerOrder,
             'similarProducts' => $similarProducts,
+            'recentlyViewed' => $recentlyViewed,
+            'isFavorite' => $isFavorite,
+            'favoriteProductIds' => $favoriteProductIds,
+            'sellerTrustBadges' => $trustBadgesBySellerId[$product->seller_id] ?? [],
+            'trustBadgesBySellerId' => $trustBadgesBySellerId,
         ]);
+    }
+
+    private function messageSellerOrder(Product $product, ?User $user): ?Order
+    {
+        if ($user === null || ! Schema::hasTable('orders') || ! Schema::hasTable('order_items')) {
+            return null;
+        }
+
+        return Order::query()
+            ->where('buyer_id', $user->id)
+            ->whereHas('items', fn (Builder $query): Builder => $query->where('product_id', $product->id))
+            ->first();
     }
 
     private function heroShowcaseItems(): array
@@ -132,19 +235,41 @@ class ProductController extends Controller
             return $items;
         }
 
-        $weights = array_map(
-            fn (array $item): int => self::HERO_PROMOTION_WEIGHTS[$item['priority']]
-                ?? self::HERO_PROMOTION_WEIGHTS[PromotionPackage::PRIORITY_BASIC],
-            $items,
-        );
-        $rotation = $items;
+        $itemsById = collect($items)->keyBy('id')->all();
+        $remainingCounts = [];
 
-        for ($occurrence = 2; $occurrence <= max($weights); $occurrence++) {
-            foreach ($items as $index => $item) {
-                if ($weights[$index] >= $occurrence) {
-                    $rotation[] = $item;
-                }
+        foreach ($items as $item) {
+            $remainingCounts[$item['id']] = self::HERO_PROMOTION_WEIGHTS[$item['priority']]
+                ?? self::HERO_PROMOTION_WEIGHTS[PromotionPackage::PRIORITY_BASIC];
+        }
+
+        while (true) {
+            $total = array_sum($remainingCounts);
+            $highestCount = max($remainingCounts);
+
+            if ($highestCount <= $total - $highestCount) {
+                break;
             }
+
+            $dominantId = array_search($highestCount, $remainingCounts, true);
+            $remainingCounts[$dominantId]--;
+        }
+
+        $rotation = [];
+        $previousId = null;
+
+        while (array_sum($remainingCounts) > 0) {
+            $candidates = array_filter(
+                $remainingCounts,
+                fn (int $count, int $id): bool => $count > 0 && $id !== $previousId,
+                ARRAY_FILTER_USE_BOTH,
+            );
+            $chosenCount = max($candidates);
+            $chosenId = array_search($chosenCount, $candidates, true);
+
+            $rotation[] = $itemsById[$chosenId];
+            $remainingCounts[$chosenId]--;
+            $previousId = $chosenId;
         }
 
         return $rotation;
@@ -271,6 +396,14 @@ class ProductController extends Controller
 
         $products = $productsQuery->paginate(12)->withQueryString();
 
+        $trustBadgesBySellerId = User::trustBadgesForSellers(
+            $products->getCollection()
+                ->pluck('seller')
+                ->filter()
+                ->unique('id')
+                ->values(),
+        );
+
         $categories = Category::query()
             ->active()
             ->orderBy('name')
@@ -337,6 +470,7 @@ class ProductController extends Controller
 
         return view('products.index', [
             'products' => $products,
+            'trustBadgesBySellerId' => $trustBadgesBySellerId,
             'categories' => $categories,
             'locations' => $locations,
             'conditions' => array_map(fn (string $label): string => __($label), self::CONDITIONS),

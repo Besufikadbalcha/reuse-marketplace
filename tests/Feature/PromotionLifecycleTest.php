@@ -4,14 +4,18 @@ use App\Models\Category;
 use App\Models\Location;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderItemStatusHistory;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProductPromotion;
 use App\Models\PromotionPackage;
+use App\Models\PromotionPaymentSubmission;
 use App\Models\User;
+use App\Notifications\OrderCancelledNotification;
 use App\Notifications\PromotionPausedNotification;
 use App\Notifications\PromotionResumedNotification;
 use App\Notifications\PromotionStoppedAfterOrderNotification;
+use App\Notifications\SellerRejectedOrderNotification;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
@@ -489,3 +493,468 @@ test('lifecycle notification messages are available in all supported locales', f
         'Tamsa\'iin Old Lampf bittaa RM-12345678 booda dhaabbate.',
     ],
 ]);
+
+test('seller rejection restores promotion and preserves payment records and history', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, [
+        'title' => 'Promotion Desk',
+        'price_minor' => 25000,
+    ]);
+    $promotion = lifecycleActivePromotion($seller, $product, '2026-11-25 12:05:00');
+    PromotionPaymentSubmission::factory()->for($promotion, 'promotion')->create([
+        'attempt' => 910001,
+        'method' => PromotionPaymentSubmission::METHOD_TELEBIRR,
+        'transaction_reference' => 'TXN-RESTORE-1',
+    ]);
+
+    Notification::fake();
+
+    $checkoutResponse = $this->actingAs($buyer)
+        ->post(route('checkout.store', $product), lifecycleCheckoutPayload());
+
+    $order = Order::query()->where('buyer_id', $buyer->id)->firstOrFail();
+
+    $checkoutResponse->assertRedirect(route('orders.show', $order));
+    $item = $order->items()->firstOrFail();
+
+    expect($promotion->fresh()->status)->toBe(ProductPromotion::STATUS_STOPPED_SOLD);
+
+    $startsAt = $promotion->starts_at->toDateTimeString();
+    $historyCount = OrderItemStatusHistory::query()->where('order_id', $order->id)->count();
+
+    $this->travelTo('2026-11-25 12:01:00');
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Out of stock'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    $promotion->refresh();
+
+    expect($promotion->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotion->starts_at->toDateTimeString())->toBe($startsAt)
+        ->and($promotion->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotion->stopped_at)->toBeNull()
+        ->and($promotion->stopped_by_order_id)->toBeNull()
+        ->and($promotion->remaining_seconds)->toBeNull()
+        ->and($promotion->open_product_id)->toBe($product->id)
+        ->and($promotion->paymentSubmissions()->count())->toBe(1)
+        ->and($promotion->paymentSubmissions()->first()->transaction_reference)->toBe('TXN-RESTORE-1')
+        ->and($product->fresh()->reservation_token)->toBeNull()
+        ->and(OrderItemStatusHistory::query()->where('order_id', $order->id)->count())->toBe($historyCount + 1)
+        ->and(OrderItemStatusHistory::query()->where('order_item_id', $item->id)->latest('id')->value('note'))->toBe('Out of stock');
+
+    Notification::assertSentToTimes($seller, PromotionResumedNotification::class, 1);
+});
+
+test('rejecting one sellers item restores only that sellers promotion', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $sellerA = User::factory()->create();
+    $sellerB = User::factory()->create();
+    $productA = lifecycleProduct($sellerA, ['title' => 'Rejected Promo A', 'price_minor' => 10000]);
+    $productB = lifecycleProduct($sellerB, ['title' => 'Active Promo B', 'price_minor' => 12000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-SELLER-REJECT',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    $itemA = OrderItem::factory()->for($order)->for($productA, 'product')->create([
+        'product_title' => $productA->title,
+        'price_minor' => $productA->price_minor,
+    ]);
+    OrderItem::factory()->for($order)->for($productB, 'product')->create([
+        'product_title' => $productB->title,
+        'price_minor' => $productB->price_minor,
+    ]);
+
+    $productA->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $promotionA = lifecycleStoppedPromotion($sellerA, $productA, $order, 300);
+    $promotionB = lifecycleStoppedPromotion($sellerB, $productB, $order, 300);
+
+    Notification::fake();
+
+    $this->travelTo('2026-11-25 12:01:00');
+
+    $this->actingAs($sellerA)
+        ->post(route('seller.orders.reject', [$order, $itemA]), ['reason' => 'Out of stock'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    $promotionA->refresh();
+    $promotionB->refresh();
+
+    expect($promotionA->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionA->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotionB->status)->toBe(ProductPromotion::STATUS_STOPPED_SOLD)
+        ->and($promotionB->stopped_by_order_id)->toBe($order->id)
+        ->and($itemA->fresh()->fulfillment_status)->toBe(OrderItem::FULFILLMENT_REJECTED)
+        ->and($order->items()->whereKeyNot($itemA->id)->first()->fulfillment_status)->toBe(OrderItem::FULFILLMENT_PENDING)
+        ->and($order->fresh()->status)->toBe(Order::STATUS_PENDING)
+        ->and($productA->fresh()->reservation_token)->toBeNull()
+        ->and($productB->fresh()->reservation_token)->toBeNull();
+
+    Notification::assertSentToTimes($sellerA, PromotionResumedNotification::class, 1);
+    Notification::assertNotSentTo($sellerB, PromotionResumedNotification::class);
+    Notification::assertSentToTimes($buyer, SellerRejectedOrderNotification::class, 1);
+});
+
+test('promotion stays stopped until another active order for the same product is cancelled', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, ['title' => 'Shared Promo Chair', 'price_minor' => 15000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-SHARED-REJECT',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    $item = OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+    $product->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $otherOrder = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-SHARED-ACTIVE',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    OrderItem::factory()->for($otherOrder)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+
+    $promotion = lifecycleStoppedPromotion($seller, $product, $order, 300);
+
+    Notification::fake();
+
+    expect(Product::query()->availableForPurchase()->whereKey($product->id)->exists())->toBeFalse();
+
+    $this->actingAs($buyer)
+        ->post(route('orders.cancel', $otherOrder))
+        ->assertRedirect(route('orders.show', $otherOrder));
+
+    $this->travelTo('2026-11-25 12:01:00');
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Last unit unavailable'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    $promotion->refresh();
+
+    expect($promotion->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotion->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotion->stopped_at)->toBeNull()
+        ->and($promotion->stopped_by_order_id)->toBeNull()
+        ->and($order->fresh()->status)->toBe(Order::STATUS_CANCELLED);
+
+    Notification::assertSentToTimes($seller, PromotionResumedNotification::class, 1);
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Again'])
+        ->assertStatus(409);
+
+    Notification::assertSentToTimes($seller, PromotionResumedNotification::class, 1);
+});
+
+test('buyer cancellation restores every stopped promotion in a multi item order', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $sellerA = User::factory()->create();
+    $sellerB = User::factory()->create();
+    $productA = lifecycleProduct($sellerA, ['title' => 'Cancel Promo A', 'price_minor' => 10000]);
+    $productB = lifecycleProduct($sellerB, ['title' => 'Cancel Promo B', 'price_minor' => 12000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-BUYER-CANCEL',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    foreach ([$productA, $productB] as $product) {
+        OrderItem::factory()->for($order)->for($product, 'product')->create([
+            'product_title' => $product->title,
+            'price_minor' => $product->price_minor,
+        ]);
+    }
+    $productA->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $promotionA = lifecycleStoppedPromotion($sellerA, $productA, $order, 300);
+    $promotionB = lifecycleStoppedPromotion($sellerB, $productB, $order, 300);
+
+    Notification::fake();
+
+    $this->travelTo('2026-11-25 12:01:00');
+
+    $this->actingAs($buyer)
+        ->post(route('orders.cancel', $order))
+        ->assertRedirect(route('orders.show', $order));
+
+    $promotionA->refresh();
+    $promotionB->refresh();
+
+    expect($promotionA->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionA->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotionA->stopped_by_order_id)->toBeNull()
+        ->and($promotionB->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionB->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotionB->stopped_by_order_id)->toBeNull()
+        ->and($productA->fresh()->reservation_token)->toBeNull()
+        ->and($productB->fresh()->reservation_token)->toBeNull()
+        ->and($order->fresh()->status)->toBe(Order::STATUS_CANCELLED)
+        ->and(OrderItemStatusHistory::query()->where('order_id', $order->id)->count())->toBe(2);
+
+    Notification::assertSentToTimes($sellerA, PromotionResumedNotification::class, 1);
+    Notification::assertSentToTimes($sellerB, PromotionResumedNotification::class, 1);
+    Notification::assertSentToTimes($buyer, OrderCancelledNotification::class, 1);
+});
+
+test('buyer cancellation with two promotions from the same seller restores each once', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $productA = lifecycleProduct($seller, ['title' => 'Shared Seller Promo A', 'price_minor' => 16000]);
+    $productB = lifecycleProduct($seller, ['title' => 'Shared Seller Promo B', 'price_minor' => 17000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-SAME-SELLER-CANCEL',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    foreach ([$productA, $productB] as $product) {
+        OrderItem::factory()->for($order)->for($product, 'product')->create([
+            'product_title' => $product->title,
+            'price_minor' => $product->price_minor,
+        ]);
+    }
+    $productA->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $promotionA = lifecycleStoppedPromotion($seller, $productA, $order, 300);
+    $promotionB = lifecycleStoppedPromotion($seller, $productB, $order, 300);
+
+    Notification::fake();
+
+    $this->actingAs($buyer)
+        ->post(route('orders.cancel', $order))
+        ->assertRedirect(route('orders.show', $order));
+
+    expect($promotionA->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionA->fresh()->ends_at->toDateTimeString())->toBe('2026-11-25 12:05:00')
+        ->and($promotionB->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionB->fresh()->ends_at->toDateTimeString())->toBe('2026-11-25 12:05:00')
+        ->and($promotionA->fresh()->stopped_by_order_id)->toBeNull()
+        ->and($promotionB->fresh()->stopped_by_order_id)->toBeNull()
+        ->and(OrderItemStatusHistory::query()->where('order_id', $order->id)->count())->toBe(2);
+
+    Notification::assertSentToTimes($seller, PromotionResumedNotification::class, 2);
+    Notification::assertSentToTimes($buyer, OrderCancelledNotification::class, 1);
+});
+
+test('rejecting an item does not restore a promotion when another promotion is open', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, ['title' => 'Conflict Promo Lamp', 'price_minor' => 9000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-REJECT-CONFLICT',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    $item = OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+    $product->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $stoppedPromotion = lifecycleStoppedPromotion($seller, $product, $order, 300);
+    $openPromotion = lifecycleActivePromotion($seller, $product, '2026-11-25 12:10:00');
+
+    Notification::fake();
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Out of stock'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    expect($stoppedPromotion->fresh()->status)->toBe(ProductPromotion::STATUS_STOPPED_SOLD)
+        ->and($stoppedPromotion->fresh()->stopped_by_order_id)->toBe($order->id)
+        ->and($openPromotion->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE);
+
+    Notification::assertNotSentTo($seller, PromotionResumedNotification::class);
+});
+
+test('rejecting an item does not restore a promotion for an archived product', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, ['title' => 'Archived Promo Shelf', 'price_minor' => 8000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-REJECT-ARCHIVED',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    $item = OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+    $product->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $promotion = lifecycleStoppedPromotion($seller, $product, $order, 300);
+    $product->forceFill(['archived_at' => now()])->save();
+
+    Notification::fake();
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Out of stock'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    expect($promotion->fresh()->status)->toBe(ProductPromotion::STATUS_STOPPED_SOLD)
+        ->and($promotion->fresh()->stopped_by_order_id)->toBe($order->id);
+
+    Notification::assertNotSentTo($seller, PromotionResumedNotification::class);
+});
+
+test('legacy null fulfillment statuses still reserve products', function () {
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, ['title' => 'Legacy Reserved Lamp', 'price_minor' => 7000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-LEGACY-RESERVED',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+        'fulfillment_status' => null,
+    ]);
+    $product->forceFill(['reservation_token' => $order->order_number])->save();
+
+    expect(Product::query()->availableForPurchase()->whereKey($product->id)->exists())->toBeFalse();
+});
+
+test('rejecting an item does not restore a promotion reserved by another non cancelled order', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $seller = User::factory()->create();
+    $product = lifecycleProduct($seller, ['title' => 'Shared Promo Sofa', 'price_minor' => 30000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-REJECT-SHARED',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    $item = OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+    $product->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $otherOrder = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-OTHER-ACTIVE',
+        'status' => Order::STATUS_PENDING,
+    ]);
+    OrderItem::factory()->for($otherOrder)->for($product, 'product')->create([
+        'product_title' => $product->title,
+        'price_minor' => $product->price_minor,
+    ]);
+
+    $promotion = lifecycleStoppedPromotion($seller, $product, $order, 300);
+
+    Notification::fake();
+
+    $this->actingAs($seller)
+        ->post(route('seller.orders.reject', [$order, $item]), ['reason' => 'Out of stock'])
+        ->assertRedirect(route('seller.orders.show', $order));
+
+    expect($promotion->fresh()->status)->toBe(ProductPromotion::STATUS_STOPPED_SOLD)
+        ->and($promotion->fresh()->stopped_by_order_id)->toBe($order->id)
+        ->and(Product::query()->availableForPurchase()->whereKey($product->id)->exists())->toBeFalse();
+
+    Notification::assertNotSentTo($seller, PromotionResumedNotification::class);
+});
+
+test('buyer cancellation with mixed rejected and pending items restores eligible promotions without duplicate notifications or rejected history rewrites', function () {
+    $this->travelTo('2026-11-25 12:00:00');
+
+    $buyer = User::factory()->create();
+    $sellerA = User::factory()->create();
+    $sellerB = User::factory()->create();
+    $productA = lifecycleProduct($sellerA, ['title' => 'Mixed Cancel Rejected', 'price_minor' => 10000]);
+    $productB = lifecycleProduct($sellerB, ['title' => 'Mixed Cancel Pending', 'price_minor' => 12000]);
+
+    $order = Order::factory()->for($buyer, 'buyer')->create([
+        'order_number' => 'RM-MIXED-CANCEL',
+        'status' => Order::STATUS_PENDING,
+    ]);
+
+    $rejectedItem = OrderItem::factory()->for($order)->for($productA, 'product')->create([
+        'product_title' => $productA->title,
+        'price_minor' => $productA->price_minor,
+        'fulfillment_status' => OrderItem::FULFILLMENT_REJECTED,
+    ]);
+    $pendingItem = OrderItem::factory()->for($order)->for($productB, 'product')->create([
+        'product_title' => $productB->title,
+        'price_minor' => $productB->price_minor,
+        'fulfillment_status' => OrderItem::FULFILLMENT_PENDING,
+    ]);
+
+    $productB->forceFill(['reservation_token' => $order->order_number])->save();
+
+    $promotionA = lifecycleStoppedPromotion($sellerA, $productA, $order, 300);
+    $promotionB = lifecycleStoppedPromotion($sellerB, $productB, $order, 300);
+
+    $rejectedHistory = OrderItemStatusHistory::query()->create([
+        'order_id' => $order->id,
+        'order_item_id' => $rejectedItem->id,
+        'actor_id' => $sellerA->id,
+        'actor_role' => 'seller',
+        'from_status' => OrderItem::FULFILLMENT_PENDING,
+        'to_status' => OrderItem::FULFILLMENT_REJECTED,
+        'note' => 'Seller rejection reason',
+    ]);
+
+    Notification::fake();
+
+    $this->travelTo('2026-11-25 12:01:00');
+
+    $this->actingAs($buyer)
+        ->post(route('orders.cancel', $order))
+        ->assertRedirect(route('orders.show', $order));
+
+    expect($promotionA->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionA->fresh()->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($promotionB->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($promotionB->fresh()->ends_at->toDateTimeString())->toBe('2026-11-25 12:06:00')
+        ->and($order->fresh()->status)->toBe(Order::STATUS_CANCELLED)
+        ->and($rejectedItem->fresh()->fulfillment_status)->toBe(OrderItem::FULFILLMENT_REJECTED)
+        ->and($pendingItem->fresh()->fulfillment_status)->toBe(OrderItem::FULFILLMENT_PENDING)
+        ->and($productA->fresh()->reservation_token)->toBeNull()
+        ->and($productB->fresh()->reservation_token)->toBeNull();
+
+    $rejectedHistories = OrderItemStatusHistory::query()
+        ->where('order_item_id', $rejectedItem->id)
+        ->orderBy('id')
+        ->get();
+
+    expect($rejectedHistories)->toHaveCount(1)
+        ->and($rejectedHistories->first()->is($rejectedHistory))->toBeTrue()
+        ->and($rejectedHistories->first()->note)->toBe('Seller rejection reason');
+
+    $pendingCancellationHistories = OrderItemStatusHistory::query()
+        ->where('order_item_id', $pendingItem->id)
+        ->where('note', 'Order cancelled by buyer.')
+        ->get();
+
+    expect($pendingCancellationHistories)->toHaveCount(1)
+        ->and($pendingCancellationHistories->first()->from_status)->toBe(OrderItem::FULFILLMENT_PENDING)
+        ->and($pendingCancellationHistories->first()->to_status)->toBe(OrderItem::FULFILLMENT_PENDING);
+
+    Notification::assertSentToTimes($sellerA, PromotionResumedNotification::class, 1);
+    Notification::assertSentToTimes($sellerB, PromotionResumedNotification::class, 1);
+    Notification::assertSentToTimes($buyer, OrderCancelledNotification::class, 1);
+});

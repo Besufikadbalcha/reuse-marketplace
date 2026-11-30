@@ -3,6 +3,7 @@
 use App\Models\Category;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\OrderItemStatusHistory;
 use App\Models\Product;
 use App\Models\User;
 use Illuminate\Support\Str;
@@ -322,10 +323,13 @@ test('buyer can confirm receipt only after seller records cash', function () {
     $this->actingAs($buyer)
         ->post(route('orders.items.confirm-received', [$order, $item]))
         ->assertRedirect(route('orders.show', $order))
-        ->assertSessionHas('status');
+        ->assertSessionHas('status', 'Receipt confirmed. Your order is complete.');
 
     expect($item->fresh()->buyer_confirmed_received_at)->not->toBeNull()
-        ->and($item->fresh()->fulfillmentStatus())->toBe(OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION);
+        ->and($item->fresh()->fulfillmentStatus())->toBe(OrderItem::FULFILLMENT_COMPLETED)
+        ->and($order->fresh()->status)->toBe(Order::STATUS_COMPLETED)
+        ->and(OrderItemStatusHistory::query()->where('order_item_id', $item->id)->latest()->first()->to_status)
+        ->toBe(OrderItem::FULFILLMENT_COMPLETED);
 });
 
 test('buyer cannot confirm receipt before cash is recorded', function () {
@@ -342,6 +346,27 @@ test('buyer cannot confirm receipt before cash is recorded', function () {
         ->assertConflict();
 
     expect($item->fresh()->buyer_confirmed_received_at)->toBeNull();
+});
+
+test('buyer cannot confirm receipt after reporting a problem', function () {
+    $buyer = User::factory()->create();
+    $product = buyerOrderProduct(['title' => 'Disputed Item']);
+    $order = Order::factory()->for($buyer, 'buyer')->create(['status' => Order::STATUS_CONFIRMED]);
+    $item = OrderItem::factory()->for($order)->for($product, 'product')->create([
+        'fulfillment_status' => OrderItem::FULFILLMENT_DISPUTED,
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'seller_cash_received_at' => now()->subMinute(),
+        'buyer_disputed_at' => now(),
+        'buyer_dispute_reason' => 'Item did not arrive',
+    ]);
+
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertConflict();
+
+    expect($item->fresh()->buyer_confirmed_received_at)->toBeNull()
+        ->and($item->fresh()->fulfillmentStatus())->toBe(OrderItem::FULFILLMENT_DISPUTED)
+        ->and($order->fresh()->status)->toBe(Order::STATUS_CONFIRMED);
 });
 
 test('buyer can report a problem and admin can review it', function () {

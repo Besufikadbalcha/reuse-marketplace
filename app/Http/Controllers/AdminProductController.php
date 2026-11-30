@@ -200,17 +200,31 @@ class AdminProductController extends Controller
             return back()->with('error', __('Only archived listings can be restored.'));
         }
 
-        $updated = Product::query()
-            ->whereKey($product->id)
-            ->whereNotNull('archived_at')
-            ->update(['archived_at' => null]);
-
-        if ($updated !== 1) {
-            return back()->with('error', __('Only archived listings can be restored.'));
+        if (! $product->isEligibleForAdminRestore()) {
+            return back()->with('error', __('This listing cannot be restored while it is rejected, reserved, sold, or hidden by its seller.'));
         }
 
+        $restoredProduct = DB::transaction(function () use ($product): Product {
+            $lockedProduct = Product::query()->whereKey($product->id)->lockForUpdate()->firstOrFail();
+
+            abort_unless(
+                $lockedProduct->isEligibleForAdminRestore(),
+                409,
+                __('This listing cannot be restored while it is rejected, reserved, sold, or hidden by its seller.'),
+            );
+
+            $updated = Product::query()
+                ->whereKey($lockedProduct->id)
+                ->whereNotNull('archived_at')
+                ->update(['archived_at' => null]);
+
+            abort_unless($updated === 1, 409, __('This listing changed while being restored.'));
+
+            return $lockedProduct->refresh();
+        }, attempts: 3);
+
         return redirect()->route('admin.products.index')
-            ->with('status', __('Listing :title restored.', ['title' => $product->title]))
+            ->with('status', __('Listing :title restored.', ['title' => $restoredProduct->title]))
             ->with('status_key', 'listing_restored');
     }
 

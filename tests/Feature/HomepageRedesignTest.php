@@ -92,7 +92,8 @@ test('homepage compacts the hero and catalog while keeping the promotion board',
         ->assertSee('text-2xl font-semibold tracking-tight text-forest-950 dark:text-white sm:text-3xl', false)
         ->assertSee('mt-1 text-sm text-forest-700 dark:text-mint-100/75', false)
         ->assertSee('relative h-60 touch-pan-y select-none overflow-hidden rounded-3xl bg-sage-100 dark:bg-forest-900 sm:h-64 lg:h-64', false)
-        ->assertSee('class="relative block h-full w-64 shrink-0 overflow-hidden focus-ring"', false)
+        ->assertSee('grid max-w-md gap-3', false)
+        ->assertSee('href="'.route('seller.promotions.index').'"', false)
         ->assertSee('id="home-categories" class="mt-2', false)
         ->assertSee('id="all-products" class="mt-2', false)
         ->assertSee('flex min-w-0 max-w-full flex-wrap items-end gap-x-3 gap-y-3', false)
@@ -131,7 +132,7 @@ test('hero scales compactly across key viewport widths', function (string $class
     '375px' => ['h-60'],
     '768px' => ['sm:h-64'],
     '1024px' => ['lg:h-64'],
-    '1280px' => ['w-64'],
+    '1280px' => ['grid max-w-md gap-3'],
     '1440px' => ['sm:text-3xl'],
 ]);
 

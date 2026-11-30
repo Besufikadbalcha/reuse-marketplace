@@ -94,6 +94,21 @@ class Product extends Model
             ->exists();
     }
 
+    public function isEligibleForAdminRestore(): bool
+    {
+        if (! $this->isArchived() || $this->isSellerArchived()) {
+            return false;
+        }
+
+        if ($this->status === self::STATUS_REJECTED || $this->reservation_token !== null) {
+            return false;
+        }
+
+        return ! $this->orderItems()
+            ->whereHas('order', fn (Builder $orderQuery): Builder => $orderQuery->where('status', '!=', Order::STATUS_CANCELLED))
+            ->exists();
+    }
+
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
@@ -112,6 +127,21 @@ class Product extends Model
     public function orderItems(): HasMany
     {
         return $this->hasMany(OrderItem::class);
+    }
+
+    public function favorites(): HasMany
+    {
+        return $this->hasMany(Favorite::class);
+    }
+
+    public function reports(): HasMany
+    {
+        return $this->hasMany(Report::class);
+    }
+
+    public function favoritesCount(): int
+    {
+        return (int) $this->favorites()->count();
     }
 
     #[Scope]
@@ -210,23 +240,27 @@ class Product extends Model
         $titleConditions = [];
         $categoryConditions = [];
         $descriptionConditions = [];
+        $prefixConditions = [];
 
         foreach ($terms as $term) {
             $pattern = $grammar->quoteString('%'.self::escapeLikeWildcards($term).'%');
+            $prefixPattern = $grammar->quoteString(self::escapeLikeWildcards($term).'%');
 
             $titleConditions[] = 'lower('.$titleColumn.') like lower('.$pattern.') escape \'!\'';
             $categoryConditions[] = 'lower('.$categoryNameColumn.') like lower('.$pattern.') escape \'!\'';
             $descriptionConditions[] = 'lower('.$descriptionColumn.') like lower('.$pattern.') escape \'!\'';
+            $prefixConditions[] = 'lower('.$titleColumn.') like lower('.$prefixPattern.') escape \'!\'';
         }
 
         $categoryCondition = implode(' or ', $categoryConditions);
-        $score = 'case when '.implode(' or ', $titleConditions)
+        $score = 'case when ('.implode(' or ', $prefixConditions).') then 0.25 else 0 end + '
+            .'case when '.implode(' or ', $titleConditions)
             .' then 3 when exists (select 1 from '.$categoryTable.' where '.$categoryIdAlias.' = '.$categoryIdColumn
             .' and ('.$categoryCondition.')) then 2 when '.implode(' or ', $descriptionConditions)
             .' then 1 else 0 end';
 
         return $query
-            ->orderByRaw($score.' desc')
+            ->orderByRaw('('.$score.') desc')
             ->orderByDesc($productsTable.'.created_at')
             ->orderByDesc($productsTable.'.id');
     }
@@ -238,13 +272,32 @@ class Product extends Model
     }
 
     #[Scope]
+    protected function notSold(Builder $query): Builder
+    {
+        return $query->whereDoesntHave('orderItems', function (Builder $itemQuery): void {
+            $itemQuery
+                ->where(function (Builder $statusQuery): void {
+                    $statusQuery->whereNull('fulfillment_status')
+                        ->orWhere('fulfillment_status', '!=', OrderItem::FULFILLMENT_REJECTED);
+                })
+                ->whereHas('order', fn (Builder $orderQuery): Builder => $orderQuery->where('status', '!=', Order::STATUS_CANCELLED));
+        });
+    }
+
+    #[Scope]
     protected function availableForPurchase(Builder $query): Builder
     {
         return $query->publiclyVisible()
             ->whereNull('reservation_token')
-            ->whereDoesntHave('orderItems', function (Builder $itemQuery): void {
-                $itemQuery->whereHas('order', fn (Builder $orderQuery): Builder => $orderQuery->where('status', '!=', Order::STATUS_CANCELLED));
-            });
+            ->notSold();
+    }
+
+    #[Scope]
+    protected function availableForOfferCheckout(Builder $query, Offer $offer): Builder
+    {
+        return $query->publiclyVisible()
+            ->where('reservation_token', $offer->checkout_hold_token)
+            ->notSold();
     }
 
     #[Scope]

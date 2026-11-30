@@ -25,6 +25,21 @@
         <x-alert type="error" class="mb-6">{{ __(session('error')) }}</x-alert>
     @endif
 
+    <dl class="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        @foreach ([
+            ['label' => __('Active listings'), 'value' => $summary['activeListings']],
+            ['label' => __('Orders'), 'value' => $summary['orders']],
+            ['label' => __('Completed sales'), 'value' => $summary['completedSales']],
+            ['label' => __('Favorites received'), 'value' => $summary['favoritesReceived']],
+            ['label' => __('Active promotions'), 'value' => $summary['activePromotions']],
+        ] as $summaryCard)
+            <div class="rounded-2xl border border-sage-200 bg-white/70 p-4 dark:border-white/10 dark:bg-forest-900/50">
+                <dt class="text-xs font-semibold uppercase tracking-widest text-forest-600 dark:text-mint-300">{{ $summaryCard['label'] }}</dt>
+                <dd class="mt-2 text-2xl font-semibold text-forest-900 dark:text-white">{{ $summaryCard['value'] }}</dd>
+            </div>
+        @endforeach
+    </dl>
+
     <form method="GET" action="{{ route('seller.products.index') }}" class="mb-6 grid gap-4 rounded-[1.75rem] border border-white/70 bg-white/65 p-5 shadow-soft backdrop-blur-2xl dark:border-white/10 dark:bg-forest-950/70 sm:grid-cols-[minmax(0,18rem)_auto] sm:items-end">
         <div>
             <label for="status" class="block text-xs font-medium text-forest-800 dark:text-mint-100">{{ __('Status') }}</label>
@@ -41,7 +56,10 @@
 
     @if ($products->isEmpty())
         <x-alert type="warning" class="text-center">
-            {{ __('You have no listings yet.') }}
+            <div class="mx-auto flex max-w-xl flex-col items-center gap-3">
+                <p>{{ filled($status) && $status !== 'all' ? __('No listings with this status yet.') : __('You have no listings yet.') }}</p>
+                <x-button as="a" href="{{ route('seller.products.create') }}">{{ __('Create a listing') }}</x-button>
+            </div>
         </x-alert>
     @else
         <div class="brand-panel overflow-hidden border border-white/70 bg-white/65 backdrop-blur-2xl dark:border-white/10 dark:bg-forest-950/70">

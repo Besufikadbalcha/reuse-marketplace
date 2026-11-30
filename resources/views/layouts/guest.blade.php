@@ -46,6 +46,7 @@
                     @auth
                         <x-nav-link href="{{ route('my-account') }}" :active="request()->routeIs('my-account', 'orders.*', 'seller.orders.*', 'seller.products.index', 'seller.products.show', 'seller.products.edit')">{{ __('My Account') }}</x-nav-link>
                         @can('moderateProducts')
+                            <x-nav-link href="{{ route('admin.dashboard.index') }}">{{ __('Dashboard') }}</x-nav-link>
                             <x-nav-link href="{{ route('admin.products.index') }}">{{ __('Moderation') }}</x-nav-link>
                             <x-nav-link href="{{ route('admin.promotions.index') }}">{{ __('Promotion payments') }}</x-nav-link>
                         @endcan

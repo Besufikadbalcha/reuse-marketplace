@@ -3,8 +3,9 @@
         @php($generalLoginRedirect = request()->query('redirect') === 'home')
 
         @auth
-            <x-nav-link href="{{ route('my-account') }}" :active="request()->routeIs('my-account', 'orders.*', 'seller.orders.*', 'seller.products.index', 'seller.products.show', 'seller.products.edit')">{{ __('My Account') }}</x-nav-link>
+            <x-nav-link href="{{ route('my-account') }}" :active="request()->routeIs('my-account', 'orders.*', 'seller.analytics.*', 'seller.reputation.*', 'seller.orders.*', 'seller.products.index', 'seller.products.show', 'seller.products.edit')">{{ __('My Account') }}</x-nav-link>
             @can('moderateProducts')
+                <x-nav-link href="{{ route('admin.dashboard.index') }}" :active="request()->routeIs('admin.dashboard.*')">{{ __('Dashboard') }}</x-nav-link>
                 <x-nav-link href="{{ route('admin.products.index') }}" :active="request()->routeIs('admin.products.*')">{{ __('Moderation') }}</x-nav-link>
                 <x-nav-link href="{{ route('admin.sellers.index') }}" :active="request()->routeIs('admin.sellers.*')">{{ __('Sellers') }}</x-nav-link>
                 <x-nav-link href="{{ route('admin.promotions.index') }}" :active="request()->routeIs('admin.promotions.*')">{{ __('Promotion payments') }}</x-nav-link>

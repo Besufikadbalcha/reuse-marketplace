@@ -42,12 +42,12 @@ return [
             ],
             'confirm' => [
                 'title' => 'Confirm and prepare the order',
-                'body' => 'The seller confirms the order and prepares it for pickup or delivery. You can follow the status in your order details at any time.',
+                'body' => 'The seller confirms or rejects the order. If confirmed, the seller prepares pickup or delivery. You can follow the status in your order details at any time.',
                 'icon' => 'check',
             ],
             'complete' => [
                 'title' => 'Confirm receipt and complete',
-                'body' => 'At handover, the seller records cash received. After that, you confirm in your order that you received the item. Once you confirm receipt, the seller can mark the item complete and the order is completed.',
+                'body' => 'At handover, the seller records cash received. When you confirm receipt, the item and the order complete automatically. If there is a problem, report it for admin review instead of confirming receipt.',
                 'icon' => 'flag',
             ],
         ],

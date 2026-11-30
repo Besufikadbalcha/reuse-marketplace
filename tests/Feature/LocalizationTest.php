@@ -212,6 +212,30 @@ test('all supported locales define the smart search interface keys', function ()
     }
 });
 
+test('all supported locales define the cash handover interface keys', function () {
+    $keys = [
+        'Cash checkout',
+        'No money has been paid yet.',
+        'What happens next',
+        'Next step:',
+        'Cash has been recorded. Confirm receipt only after you have the item.',
+        'Reject order',
+        'Order rejected. The buyer has been notified.',
+        'Receipt confirmed. Your order is complete.',
+        'Seller rejected item :item in order :order.',
+    ];
+
+    foreach (['en', 'am', 'om'] as $locale) {
+        $translations = json_decode((string) file_get_contents(lang_path($locale.'.json')), true, 512, JSON_THROW_ON_ERROR);
+
+        expect($translations)->toHaveKeys($keys);
+
+        foreach ($keys as $key) {
+            expect($translations[$key])->not->toBe('');
+        }
+    }
+});
+
 test('all supported locales define the admin moderation filter keys', function () {
     $keys = [
         'All',
@@ -292,4 +316,54 @@ test('changing locale preserves the selected theme', function () {
         ->assertOk()
         ->assertSee('lang="am"', false)
         ->assertSee('class="dark"', false);
+});
+
+test('all supported locales define the messaging interface keys', function () {
+    $keys = [
+        'Messages',
+        'Message seller',
+        'Conversation with :name',
+        'Write a message or attach an image...',
+        'Attach an image',
+        'Send message',
+        'No conversations yet. Message a seller from any listing to start one.',
+        'Keep payments on the marketplace and never share sensitive payment details in messages.',
+    ];
+
+    foreach (['en', 'am', 'om'] as $locale) {
+        $translations = json_decode((string) file_get_contents(lang_path($locale.'.json')), true, 512, JSON_THROW_ON_ERROR);
+
+        expect($translations)->toHaveKeys($keys);
+    }
+});
+
+test('all supported locales define the report dismissal interface keys', function () {
+    $keys = [
+        'Outcome',
+        'Reported product details',
+        'No images provided.',
+        'Listing status',
+        'Dismiss this report?',
+        'Dismissal closes the report without changing the listing.',
+        'Dismiss reason',
+        'This reason is internal and will not be shown to the reporter or seller.',
+        'Confirm this dismissal and reason are correct.',
+        'Dismiss report',
+        'Enter a dismissal reason.',
+        'Enter a valid dismissal reason.',
+        'The dismissal reason must be at least 10 characters.',
+        'The dismissal reason may not exceed 500 characters.',
+        'Confirm the dismissal before submitting.',
+        'Report dismissed. No listing changes were made.',
+    ];
+
+    foreach (['en', 'am', 'om'] as $locale) {
+        $translations = json_decode((string) file_get_contents(lang_path($locale.'.json')), true, 512, JSON_THROW_ON_ERROR);
+
+        expect($translations)->toHaveKeys($keys);
+
+        foreach ($keys as $key) {
+            expect($translations[$key])->not->toBe('');
+        }
+    }
 });

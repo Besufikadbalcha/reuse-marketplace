@@ -6,6 +6,9 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductImage;
+use App\Models\ProductPromotion;
+use App\Models\PromotionPaymentSubmission;
+use App\Models\SellerReview;
 use App\Models\User;
 use Database\Seeders\LocationSeeder;
 use Illuminate\Http\UploadedFile;
@@ -640,4 +643,72 @@ test('a seller cannot archive the same listing twice', function () {
         ->assertSessionHas('error', 'This listing is already archived.');
 
     expect($product->fresh()->archived_at)->not->toBeNull();
+});
+
+test('seller product detail delete action asks for confirmation before archiving', function () {
+    $seller = User::factory()->create();
+    $product = Product::factory()->for($seller, 'seller')->approved()->create();
+
+    $this->actingAs($seller)
+        ->get(route('seller.products.show', $product))
+        ->assertOk()
+        ->assertSee(__('Delete listing'))
+        ->assertSee(route('seller.products.destroy', $product), false)
+        ->assertSee("confirm('".__('Delete this listing?')."')", false);
+});
+
+test('a seller can archive a listing while order payment promotion review and image history remain intact', function () {
+    Storage::fake('local');
+    Storage::fake('public');
+
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    $product = Product::factory()
+        ->for($seller, 'seller')
+        ->approved()
+        ->create(['title' => 'History Keeping Seller Item']);
+    $path = 'seller-products/'.$seller->id.'/history.jpg';
+    $image = ProductImage::factory()->for($product, 'product')->create(['path' => $path]);
+    Storage::disk('local')->put($path, 'image-contents');
+
+    $promotion = ProductPromotion::factory()
+        ->for($seller, 'seller')
+        ->for($product, 'product')
+        ->active()
+        ->create();
+    $submission = PromotionPaymentSubmission::factory()
+        ->for($promotion, 'promotion')
+        ->approved()
+        ->create();
+
+    $order = Order::factory()->for($buyer, 'buyer')->completed()->create();
+    $orderItem = OrderItem::factory()
+        ->for($order)
+        ->for($product, 'product')
+        ->completedForSeller($seller)
+        ->create();
+    $review = SellerReview::factory()->create([
+        'buyer_id' => $buyer->id,
+        'seller_id' => $seller->id,
+        'order_item_id' => $orderItem->id,
+    ]);
+
+    $this->actingAs($seller)
+        ->delete(route('seller.products.destroy', $product))
+        ->assertRedirect(route('seller.products.index'))
+        ->assertSessionHas('status', 'Listing archived.');
+
+    expect($product->fresh()->archived_at)->not->toBeNull()
+        ->and($product->fresh()->status)->toBe(Product::STATUS_APPROVED)
+        ->and($promotion->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($submission->fresh()->status)->toBe(PromotionPaymentSubmission::STATUS_APPROVED)
+        ->and($order->fresh())->not->toBeNull()
+        ->and($orderItem->fresh()->product_id)->toBe($product->id)
+        ->and($review->fresh()->id)->toBe($review->id)
+        ->and($image->fresh()->isPrivate())->toBeTrue();
+
+    Storage::disk('local')->assertExists($path);
+
+    $this->get(route('products.show', $product->slug))->assertNotFound();
+    $this->get(route('home'))->assertDontSee('History Keeping Seller Item');
 });

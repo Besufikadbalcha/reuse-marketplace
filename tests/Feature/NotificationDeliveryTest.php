@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductImage;
+use App\Models\Report;
 use App\Models\User;
 use App\Notifications\ListingApprovedNotification;
 use App\Notifications\ListingRejectedNotification;
@@ -14,6 +15,8 @@ use App\Notifications\ListingSubmittedForReviewNotification;
 use App\Notifications\NewOrderNotification;
 use App\Notifications\OrderCancelledNotification;
 use App\Notifications\OrderPlacedNotification;
+use App\Notifications\ReportReviewedNotification;
+use App\Notifications\ReportSubmittedNotification;
 use App\Notifications\SellerItemCompletedNotification;
 use App\Notifications\SellerItemConfirmedNotification;
 use Illuminate\Http\UploadedFile;
@@ -174,24 +177,120 @@ test('seller confirm and complete transitions notify the buyer', function () {
 
     Notification::assertSentTo($buyer, SellerItemConfirmedNotification::class, function (SellerItemConfirmedNotification $notification) use ($order, $item): bool {
         return $notification->params['order'] === $order->order_number
-            && $notification->params['item'] === $item->product_title;
+            && $notification->params['item'] === $item->product_title
+            && $notification->url === route('orders.show', $order);
     });
 
-    $item->forceFill([
+});
+
+test('buyer confirming receipt notifies only the item seller with the seller order link', function () {
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    ['order' => $order, 'item' => $item] = notificationSellerOrderFixture($seller, $buyer, [
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
         'fulfillment_status' => OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION,
         'seller_cash_received_at' => now()->subMinute(),
-        'buyer_confirmed_received_at' => now(),
-    ])->save();
+    ]);
     $order->forceFill(['status' => Order::STATUS_CONFIRMED])->save();
 
-    $this->actingAs($seller)
-        ->post(route('seller.orders.complete', [$order, $item]))
-        ->assertRedirect();
+    Notification::fake();
 
-    Notification::assertSentTo($buyer, SellerItemCompletedNotification::class, function (SellerItemCompletedNotification $notification) use ($order, $item): bool {
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertRedirect(route('orders.show', $order));
+
+    Notification::assertSentToTimes($seller, SellerItemCompletedNotification::class, 1);
+    Notification::assertSentTo($seller, SellerItemCompletedNotification::class, function (SellerItemCompletedNotification $notification) use ($order, $item): bool {
         return $notification->params['order'] === $order->order_number
-            && $notification->params['item'] === $item->product_title;
+            && $notification->params['item'] === $item->product_title
+            && $notification->url === route('seller.orders.show', $order);
     });
+    Notification::assertNotSentTo($buyer, SellerItemCompletedNotification::class);
+});
+
+test('buyer confirming receipt in a multi seller order notifies only the confirmed item seller', function () {
+    $seller = User::factory()->create();
+    $otherSeller = User::factory()->create();
+    $buyer = User::factory()->create();
+    ['order' => $order, 'item' => $item] = notificationSellerOrderFixture($seller, $buyer, [
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'fulfillment_status' => OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION,
+        'seller_cash_received_at' => now()->subMinute(),
+    ]);
+    $order->forceFill(['status' => Order::STATUS_CONFIRMED])->save();
+
+    $otherProduct = Product::factory()->for($otherSeller, 'seller')->approved()->create([
+        'title' => 'Other Seller Completion Item',
+    ]);
+    OrderItem::factory()->for($order)->for($otherProduct, 'product')->create([
+        'product_title' => $otherProduct->title,
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'fulfillment_status' => OrderItem::FULFILLMENT_CONFIRMED,
+    ]);
+
+    Notification::fake();
+
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertRedirect(route('orders.show', $order));
+
+    Notification::assertSentToTimes($seller, SellerItemCompletedNotification::class, 1);
+    Notification::assertNotSentTo($otherSeller, SellerItemCompletedNotification::class);
+    Notification::assertNotSentTo($buyer, SellerItemCompletedNotification::class);
+});
+
+test('invalid and disputed receipt confirmations do not notify the seller', function (array $itemAttributes) {
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    ['order' => $order, 'item' => $item] = notificationSellerOrderFixture($seller, $buyer, $itemAttributes);
+    $order->forceFill(['status' => Order::STATUS_CONFIRMED])->save();
+
+    Notification::fake();
+
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertConflict();
+
+    Notification::assertNothingSent();
+})->with([
+    'cash not recorded' => [[
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'fulfillment_status' => OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION,
+        'seller_cash_received_at' => null,
+    ]],
+    'buyer disputed' => [[
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'fulfillment_status' => OrderItem::FULFILLMENT_DISPUTED,
+        'seller_cash_received_at' => now()->subMinute(),
+        'buyer_disputed_at' => now(),
+        'buyer_dispute_reason' => 'Damaged',
+    ]],
+]);
+
+test('repeated receipt confirmation does not duplicate the seller notification', function () {
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    ['order' => $order, 'item' => $item] = notificationSellerOrderFixture($seller, $buyer, [
+        'seller_status' => OrderItem::SELLER_STATUS_CONFIRMED,
+        'fulfillment_status' => OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION,
+        'seller_cash_received_at' => now()->subMinute(),
+    ]);
+    $order->forceFill(['status' => Order::STATUS_CONFIRMED])->save();
+
+    Notification::fake();
+
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertRedirect(route('orders.show', $order));
+
+    Notification::assertSentToTimes($seller, SellerItemCompletedNotification::class, 1);
+
+    $this->actingAs($buyer)
+        ->post(route('orders.items.confirm-received', [$order, $item]))
+        ->assertConflict();
+
+    Notification::assertSentToTimes($seller, SellerItemCompletedNotification::class, 1);
+    Notification::assertNotSentTo($buyer, SellerItemCompletedNotification::class);
 });
 
 test('a rejected seller transition does not notify the buyer', function () {
@@ -489,4 +588,231 @@ test('admins are not notified when seller updates do not submit a listing for mo
 
     Notification::assertNotSentTo($admin, ListingSubmittedForReviewNotification::class);
     Notification::assertNotSentTo($admin, ListingResubmittedForReviewNotification::class);
+});
+
+test('submitting a product report notifies active admins with the exact report link', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()->approved()->create(['title' => 'Reported Notification Lamp']);
+
+    Notification::fake();
+
+    $this->actingAs($reporter)
+        ->post(route('reports.products.store', $product), [
+            'reason' => Report::REASON_SPAM,
+            'explanation' => 'Repeated listing.',
+        ])
+        ->assertRedirect();
+
+    $report = Report::query()
+        ->where('reporter_id', $reporter->id)
+        ->where('product_id', $product->id)
+        ->firstOrFail();
+
+    Notification::assertSentTo($admin, ReportSubmittedNotification::class, function (ReportSubmittedNotification $notification) use ($report, $product): bool {
+        return $notification->params['report_id'] === $report->id
+            && $notification->params['target'] === $product->title
+            && $notification->url === route('admin.reports.show', $report);
+    });
+    Notification::assertNotSentTo($reporter, ReportSubmittedNotification::class);
+});
+
+test('submitting a seller report notifies active admins with the exact report link', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $seller = User::factory()->create(['name' => 'Reported Notification Seller']);
+
+    Notification::fake();
+
+    $this->actingAs($reporter)
+        ->post(route('reports.sellers.store', $seller), [
+            'reason' => Report::REASON_OTHER,
+            'explanation' => 'Seller behavior needs review.',
+        ])
+        ->assertRedirect();
+
+    $report = Report::query()
+        ->where('reporter_id', $reporter->id)
+        ->where('reported_user_id', $seller->id)
+        ->firstOrFail();
+
+    Notification::assertSentTo($admin, ReportSubmittedNotification::class, function (ReportSubmittedNotification $notification) use ($report, $seller): bool {
+        return $notification->params['report_id'] === $report->id
+            && $notification->params['target'] === $seller->name
+            && $notification->url === route('admin.reports.show', $report);
+    });
+    Notification::assertNotSentTo($reporter, ReportSubmittedNotification::class);
+});
+
+test('archived admins and the reporting admin do not receive report notifications', function () {
+    $reportingAdmin = User::factory()->admin()->create();
+    $activeAdmin = User::factory()->admin()->create();
+    $archivedAdmin = User::factory()->admin()->create(['archived_at' => now()]);
+    $product = Product::factory()->approved()->create();
+
+    Notification::fake();
+
+    $this->actingAs($reportingAdmin)
+        ->post(route('reports.products.store', $product), [
+            'reason' => Report::REASON_SPAM,
+            'explanation' => 'Repeated listing.',
+        ])
+        ->assertRedirect();
+
+    Notification::assertSentTo($activeAdmin, ReportSubmittedNotification::class);
+    Notification::assertNotSentTo($reportingAdmin, ReportSubmittedNotification::class);
+    Notification::assertNotSentTo($archivedAdmin, ReportSubmittedNotification::class);
+});
+
+test('resubmitting a reviewed report notifies admins with the new report link', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()->approved()->create();
+    $originalReport = Report::factory()->create([
+        'reporter_id' => $reporter->id,
+        'product_id' => $product->id,
+        'open_token' => 'product:'.$product->id,
+    ]);
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.review', $originalReport), [
+            'resolution' => Report::RESOLUTION_REVIEWED,
+            'note' => 'Reviewed the duplicate listing report.',
+            'confirm_review' => '1',
+        ])
+        ->assertRedirect(route('admin.reports.show', $originalReport));
+
+    Notification::fake();
+
+    $this->actingAs($reporter)
+        ->post(route('reports.products.store', $product), [
+            'reason' => Report::REASON_SPAM,
+            'explanation' => 'This listing is still duplicated.',
+        ])
+        ->assertRedirect();
+
+    $newReport = Report::query()
+        ->where('reporter_id', $reporter->id)
+        ->where('product_id', $product->id)
+        ->where('status', Report::STATUS_OPEN)
+        ->firstOrFail();
+
+    expect($newReport->id)->not->toBe($originalReport->id);
+
+    Notification::assertSentToTimes($admin, ReportSubmittedNotification::class, 1);
+    Notification::assertSentTo($admin, ReportSubmittedNotification::class, function (ReportSubmittedNotification $notification) use ($newReport): bool {
+        return $notification->params['report_id'] === $newReport->id
+            && $notification->url === route('admin.reports.show', $newReport);
+    });
+});
+
+test('reviewing a report notifies the reporter with the outcome without exposing the internal note', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()->approved()->create(['title' => 'Reported Outcome Lamp']);
+    $report = Report::factory()->create([
+        'reporter_id' => $reporter->id,
+        'product_id' => $product->id,
+    ]);
+
+    Notification::fake();
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.review', $report), [
+            'resolution' => Report::RESOLUTION_ACTION_TAKEN,
+            'note' => 'Internal moderation decision recorded today.',
+            'confirm_review' => '1',
+        ])
+        ->assertRedirect(route('admin.reports.show', $report));
+
+    Notification::assertSentTo($reporter, ReportReviewedNotification::class, function (ReportReviewedNotification $notification) use ($product, $reporter): bool {
+        $data = json_encode($notification->toArray($reporter));
+
+        return $notification->translationKey === 'Your report about :target was reviewed and moderation action was taken.'
+            && $notification->params['target'] === $product->title
+            && $notification->url === route('notifications.index')
+            && is_string($data)
+            && ! str_contains($data, 'Internal moderation decision recorded today.');
+    });
+    Notification::assertNotSentTo($admin, ReportReviewedNotification::class);
+});
+
+test('a repeated review does not notify the reporter again', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $report = Report::factory()->create(['reporter_id' => $reporter->id]);
+
+    Notification::fake();
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.review', $report), [
+            'resolution' => Report::RESOLUTION_DISMISSED,
+            'note' => 'The listing matched the description after inspection.',
+            'confirm_review' => '1',
+        ])
+        ->assertRedirect(route('admin.reports.show', $report));
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.review', $report), [
+            'resolution' => Report::RESOLUTION_ACTION_TAKEN,
+            'note' => 'A competing administrator tried to overwrite this decision.',
+            'confirm_review' => '1',
+        ])
+        ->assertSessionHas('error', 'Another administrator has already reviewed this report.');
+
+    Notification::assertSentToTimes($reporter, ReportReviewedNotification::class, 1);
+});
+
+test('dismissing a report notifies the reporter with the no action outcome without exposing the internal reason', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()->approved()->create(['title' => 'Dismissed Outcome Lamp']);
+    $report = Report::factory()->create([
+        'reporter_id' => $reporter->id,
+        'product_id' => $product->id,
+    ]);
+
+    Notification::fake();
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.dismiss', $report), [
+            'dismiss_reason' => 'Internal dismissal rationale that must stay private.',
+            'confirm_dismiss' => '1',
+        ])
+        ->assertRedirect(route('admin.reports.show', $report));
+
+    Notification::assertSentTo($reporter, ReportReviewedNotification::class, function (ReportReviewedNotification $notification) use ($product, $reporter): bool {
+        $data = json_encode($notification->toArray($reporter));
+
+        return $notification->translationKey === 'Your report about :target was reviewed and no action was taken.'
+            && $notification->params['target'] === $product->title
+            && $notification->url === route('notifications.index')
+            && is_string($data)
+            && ! str_contains($data, 'Internal dismissal rationale that must stay private.');
+    });
+    Notification::assertNotSentTo($admin, ReportReviewedNotification::class);
+});
+
+test('a repeated dismissal does not notify the reporter again', function () {
+    $reporter = User::factory()->create();
+    $admin = User::factory()->admin()->create();
+    $report = Report::factory()->create(['reporter_id' => $reporter->id]);
+
+    Notification::fake();
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.dismiss', $report), [
+            'dismiss_reason' => 'The report did not identify a policy violation.',
+            'confirm_dismiss' => '1',
+        ])
+        ->assertRedirect(route('admin.reports.show', $report));
+
+    $this->actingAs($admin)
+        ->post(route('admin.reports.dismiss', $report), [
+            'dismiss_reason' => 'A competing administrator tried to overwrite the dismissal.',
+            'confirm_dismiss' => '1',
+        ])
+        ->assertSessionHas('error', 'Another administrator has already reviewed this report.');
+
+    Notification::assertSentToTimes($reporter, ReportReviewedNotification::class, 1);
 });

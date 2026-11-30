@@ -114,28 +114,63 @@ class Order extends Model
 
     public function refreshAggregateStatus(): void
     {
-        $this->loadMissing('items');
+        $this->load('items');
 
         if ($this->status === self::STATUS_CANCELLED || $this->items->isEmpty()) {
             return;
         }
 
         $statuses = $this->items->map(fn (OrderItem $item): string => $item->fulfillmentStatus())->unique()->values();
+        $activeStatuses = $statuses->reject(fn (string $status): bool => $status === OrderItem::FULFILLMENT_REJECTED)->values();
 
         $next = self::STATUS_PENDING;
-        if ($statuses->count() === 1 && $statuses->first() === OrderItem::FULFILLMENT_COMPLETED) {
+        if ($activeStatuses->isEmpty()) {
+            $next = self::STATUS_CANCELLED;
+        } elseif ($activeStatuses->every(fn (string $status): bool => $status === OrderItem::FULFILLMENT_COMPLETED)) {
             $next = self::STATUS_COMPLETED;
-        } elseif ($statuses->contains(OrderItem::FULFILLMENT_DISPUTED)
-            || $statuses->contains(OrderItem::FULFILLMENT_COMPLETED)
-            || $statuses->contains(OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION)
-            || $statuses->contains(OrderItem::FULFILLMENT_READY_FOR_PICKUP)
-            || $statuses->contains(OrderItem::FULFILLMENT_OUT_FOR_DELIVERY)
-            || $statuses->contains(OrderItem::FULFILLMENT_CONFIRMED)) {
+        } elseif ($activeStatuses->contains(OrderItem::FULFILLMENT_DISPUTED)
+            || $activeStatuses->contains(OrderItem::FULFILLMENT_COMPLETED)
+            || $activeStatuses->contains(OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION)
+            || $activeStatuses->contains(OrderItem::FULFILLMENT_READY_FOR_PICKUP)
+            || $activeStatuses->contains(OrderItem::FULFILLMENT_OUT_FOR_DELIVERY)
+            || $activeStatuses->contains(OrderItem::FULFILLMENT_CONFIRMED)) {
             $next = self::STATUS_CONFIRMED;
         }
 
         if ($this->status !== $next) {
             $this->forceFill(['status' => $next])->save();
         }
+    }
+
+    public function releaseReservationForItem(OrderItem $orderItem): ?ProductPromotion
+    {
+        $product = Product::query()->whereKey($orderItem->product_id)->lockForUpdate()->first();
+        $promotion = ProductPromotion::query()
+            ->forProduct($orderItem->product_id)
+            ->stoppedByOrderId((int) $this->id)
+            ->lockForUpdate()
+            ->first();
+
+        Product::query()
+            ->whereKey($orderItem->product_id)
+            ->where('reservation_token', $this->order_number)
+            ->update(['reservation_token' => null]);
+
+        if ($promotion === null
+            || $product === null
+            || $promotion->status !== ProductPromotion::STATUS_STOPPED_SOLD
+            || ! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
+            return null;
+        }
+
+        $conflict = ProductPromotion::query()->forProduct($product->id)->open()->whereKeyNot($promotion->id)->exists();
+        if ($conflict) {
+            return null;
+        }
+
+        $promotion->restoreAfterOrderAt(now());
+        $promotion->save();
+
+        return $promotion;
     }
 }

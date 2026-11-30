@@ -5,8 +5,14 @@
 @php
     $tabs = [
         ['key' => 'orders', 'label' => __('My Orders'), 'url' => route('orders.index')],
+        ['key' => 'messages', 'label' => __('Messages'), 'url' => route('conversations.index'), 'unread' => $unreadMessagesCount ?? 0],
+        ['key' => 'favorites', 'label' => __('Favorites'), 'url' => route('favorites.index')],
+        ['key' => 'offers', 'label' => __('Offers'), 'url' => route('offers.index')],
+        ['key' => 'analytics', 'label' => __('Analytics'), 'url' => route('seller.analytics.index')],
+        ['key' => 'reputation', 'label' => __('Reputation'), 'url' => route('seller.reputation.index')],
         ['key' => 'sales', 'label' => __('My Sales'), 'url' => route('seller.orders.index')],
         ['key' => 'listings', 'label' => __('My Listings'), 'url' => route('seller.products.index')],
+        ['key' => 'storefront', 'label' => __('Storefront'), 'url' => route('seller.storefront.edit')],
         ['key' => 'promotions', 'label' => __('Promotions'), 'url' => route('seller.promotions.index')],
     ];
 @endphp
@@ -23,6 +29,11 @@
             ])
         >
             {{ $tab['label'] }}
+            @if (($tab['unread'] ?? 0) > 0)
+                <span data-unread-messages-count="{{ $tab['unread'] }}" class="rounded-full bg-blush-100 px-2 py-0.5 text-xs font-semibold text-blush-800 dark:bg-blush-900/40 dark:text-blush-100">
+                    {{ $tab['unread'] }}
+                </span>
+            @endif
         </a>
     @endforeach
 </nav>

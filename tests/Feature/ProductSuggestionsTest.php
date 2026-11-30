@@ -34,6 +34,8 @@ test('suggestions reject missing and short search terms', function (array $query
 })->with([
     'missing' => [[], 'The q field is required.'],
     'short' => [['q' => 'a'], 'The q field must be at least 2 characters.'],
+    'long' => [['q' => str_repeat('a', 101)], 'The q field must not be greater than 100 characters.'],
+    'array' => [['q' => ['sofa']], 'The q field must be a string.'],
 ]);
 
 test('suggestions apply active filters and available for purchase rules', function () {
@@ -139,4 +141,42 @@ test('suggestions limit results to six products', function () {
     $this->getJson(route('search.suggestions', ['q' => 'bicycle']))
         ->assertOk()
         ->assertJsonCount(6, 'data');
+});
+
+test('suggestions follow the same relevance order as the catalog', function () {
+    $category = Category::factory()->create(['name' => 'Furniture']);
+
+    $descriptionMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Seat Cushion',
+            'description' => 'A soft sofa cushion.',
+        ]);
+
+    $midWordMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Comfy Sofa',
+            'description' => 'A sturdy item.',
+            'created_at' => now(),
+        ]);
+
+    $prefixMatch = Product::factory()
+        ->for($category, 'category')
+        ->approved()
+        ->create([
+            'title' => 'Sofa Chair',
+            'description' => 'A sturdy item.',
+            'created_at' => now()->subDay(),
+        ]);
+
+    $catalog = $this->get(route('home', ['q' => 'SOFA']))->assertOk();
+    $catalogIds = $catalog['products']->pluck('id')->all();
+
+    $suggestions = $this->getJson(route('search.suggestions', ['q' => 'SOFA']))->assertOk();
+
+    expect($catalogIds)->toBe([$prefixMatch->id, $midWordMatch->id, $descriptionMatch->id]);
+    expect($suggestions->json('data.*.id'))->toBe($catalogIds);
 });

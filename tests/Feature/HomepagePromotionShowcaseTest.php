@@ -80,6 +80,21 @@ function showcasePromotion(
     return $promotion->refresh();
 }
 
+function showcaseRotationAvoidsAdjacentDuplicates(array $values): bool
+{
+    if (count($values) < 2) {
+        return true;
+    }
+
+    foreach ($values as $index => $value) {
+        if ($value === $values[($index + 1) % count($values)]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 function showcaseBoard(string $content): string
 {
     preg_match('/<div class="mx-auto w-full" data-hero-showcase-carousel.*?data-hero-showcase-ticker-end/s', $content, $matches);
@@ -97,11 +112,27 @@ function showcaseAds(string $board): array
     );
 }
 
-test('falls back to the latest approved listing when no paid promotion is active', function () {
+function showcaseAdCards(string $board): array
+{
+    preg_match_all('/<a\s[^>]*data-hero-showcase-ad[^>]*>.*?<\/a>/s', $board, $matches);
+
+    return array_map(static function (string $card): array {
+        preg_match('/data-hero-showcase-product-id="(\d+)"/', $card, $idMatch);
+        preg_match('/href="([^"]+)"/', $card, $hrefMatch);
+
+        return [
+            'id' => (int) ($idMatch[1] ?? 0),
+            'href' => $hrefMatch[1] ?? '',
+            'html' => $card,
+        ];
+    }, $matches[0]);
+}
+
+test('shows a static promotion empty state when no paid promotion is active', function () {
     $seller = User::factory()->create();
     $category = showcaseCategory();
     $product = showcaseProduct($seller, $category, 'Fallback Listing');
-    $image = showcaseImage($product);
+    showcaseImage($product);
 
     $response = $this->get(route('home'))
         ->assertOk();
@@ -109,8 +140,13 @@ test('falls back to the latest approved listing when no paid promotion is active
     expect($response['heroShowcaseItems'])->toBe([]);
 
     $response
-        ->assertSee('alt="Fallback Listing"', false)
-        ->assertSee(route('product-images.show', [$product->id, $image->id]), false);
+        ->assertSee('relative h-60 touch-pan-y select-none overflow-hidden rounded-3xl bg-sage-100 dark:bg-forest-900 sm:h-64 lg:h-64', false)
+        ->assertSee('No featured promotions yet')
+        ->assertSee('Promote an approved listing to show buyers what you are selling right here.')
+        ->assertSee('Promote a listing')
+        ->assertSee('href="'.route('seller.promotions.index').'"', false)
+        ->assertDontSee('data-hero-showcase-ad', false)
+        ->assertDontSee('alt="Fallback Listing"', false);
 });
 
 test('shows an active promoted listing in the hero without changing the catalog', function () {
@@ -186,8 +222,8 @@ test('ignores non displayable promotions even with approved payment proof', func
         ->approved()
         ->create();
 
-    $fallbackProduct = showcaseProduct($seller, $category, 'Visible Fallback Listing');
-    showcaseImage($fallbackProduct);
+    $approvedProduct = showcaseProduct($seller, $category, 'Visible Fallback Listing');
+    showcaseImage($approvedProduct);
 
     $response = $this->get(route('home'))
         ->assertOk();
@@ -195,7 +231,9 @@ test('ignores non displayable promotions even with approved payment proof', func
     expect($response['heroShowcaseItems'])->toBe([]);
 
     $response
-        ->assertSee('alt="Visible Fallback Listing"', false)
+        ->assertSee('No featured promotions yet')
+        ->assertSee('href="'.route('seller.promotions.index').'"', false)
+        ->assertDontSee('data-hero-showcase-ad', false)
         ->assertDontSee('alt="Ineligible Promotion Listing"', false);
 })->with([
     'payment pending' => [ProductPromotion::STATUS_PAYMENT_PENDING, null, null],
@@ -219,7 +257,7 @@ test('ignores promoted products that are not publicly visible', function (string
 
     $visibleCategory = showcaseCategory(true, 'Visible Showcase Category');
     $visibleProduct = showcaseProduct($seller, $visibleCategory, 'Visible Fallback Listing');
-    $visibleImage = showcaseImage($visibleProduct);
+    showcaseImage($visibleProduct);
 
     $response = $this->get(route('home'))
         ->assertOk();
@@ -227,8 +265,9 @@ test('ignores promoted products that are not publicly visible', function (string
     expect($response['heroShowcaseItems'])->toBe([]);
 
     $response
-        ->assertSee('alt="Visible Fallback Listing"', false)
-        ->assertSee(route('product-images.show', [$visibleProduct->id, $visibleImage->id]), false)
+        ->assertSee('No featured promotions yet')
+        ->assertSee('href="'.route('seller.promotions.index').'"', false)
+        ->assertDontSee('data-hero-showcase-ad', false)
         ->assertDontSee('alt="Hidden Promotion Listing"', false);
 })->with([
     'pending product' => [Product::STATUS_PENDING, true],
@@ -265,9 +304,10 @@ test('uses the immutable priority snapshot instead of the current package priori
 
     $titles = array_column($response['heroShowcaseItems'], 'title');
 
-    expect(array_slice($titles, 0, 2))->toBe(['Basic Package Premium Snapshot', 'Premium Package Basic Snapshot'])
+    expect($titles)->toBe(['Basic Package Premium Snapshot', 'Premium Package Basic Snapshot'])
+        ->and(showcaseRotationAvoidsAdjacentDuplicates($titles))->toBeTrue()
         ->and(array_count_values($titles))->toBe([
-            'Basic Package Premium Snapshot' => 3,
+            'Basic Package Premium Snapshot' => 1,
             'Premium Package Basic Snapshot' => 1,
         ]);
 });
@@ -291,8 +331,10 @@ test('weights the repeating ticker sequence by immutable priority snapshot', fun
         ->assertOk();
 
     $titles = array_column($response['heroShowcaseItems'], 'title');
+    $ids = array_column($response['heroShowcaseItems'], 'id');
 
-    expect(array_slice($titles, 0, 3))->toBe(['Premium Find', 'Standard Find', 'Basic Find'])
+    expect(array_slice($titles, 0, 3))->toBe(['Premium Find', 'Standard Find', 'Premium Find'])
+        ->and(showcaseRotationAvoidsAdjacentDuplicates($ids))->toBeTrue()
         ->and(array_count_values($titles))->toBe([
             'Premium Find' => 3,
             'Standard Find' => 2,
@@ -332,7 +374,6 @@ test('keeps the continuous ticker while supporting direct dragging and swiping',
         ->assertDontSee('data-hero-showcase-track', false)
         ->assertDontSee('data-hero-showcase-image-row', false)
         ->assertDontSee('data-hero-showcase-slide', false)
-        ->assertDontSee('aria-live="polite"', false)
         ->assertDontSee('aria-roledescription="carousel"', false)
         ->assertDontSee('window.setInterval', false)
         ->assertDontSee('window.clearInterval', false)
@@ -346,6 +387,8 @@ test('keeps the continuous ticker while supporting direct dragging and swiping',
         ->assertSee("event.target.closest('a[data-hero-showcase-ad]')", false)
         ->assertDontSee("board?.addEventListener('pointermove'", false)
         ->assertDontSee('board.setPointerCapture?.(event.pointerId);', false);
+
+    expect(substr_count((string) $response->getContent(), 'aria-live="polite"'))->toBe(1);
 });
 
 test('pauses automatic sliding on hover and resumes after a short delay', function () {
@@ -424,18 +467,24 @@ test('supports mouse drag and touch swipe without hijacking vertical scrolling',
 test('keeps manual ticker movement available when reduced motion disables automatic animation', function () {
     $seller = User::factory()->create();
     $category = showcaseCategory();
-    $product = showcaseProduct($seller, $category, 'Reduced Motion Manual Find');
-    showcaseImage($product);
+    $firstProduct = showcaseProduct($seller, $category, 'Reduced Motion Manual First');
+    $secondProduct = showcaseProduct($seller, $category, 'Reduced Motion Manual Second');
 
-    showcasePromotion($seller, $product, showcasePackage(PromotionPackage::CODE_BASIC));
+    foreach ([$firstProduct, $secondProduct] as $product) {
+        showcaseImage($product);
+    }
+
+    showcasePromotion($seller, $firstProduct, showcasePackage(PromotionPackage::CODE_PREMIUM));
+    showcasePromotion($seller, $secondProduct, showcasePackage(PromotionPackage::CODE_BASIC));
 
     $this->get(route('home'))
         ->assertOk()
+        ->assertSee('hero-promotion-ticker__track', false)
         ->assertSee('manualOffset -= distance;', false)
         ->assertSee('ticker.style.transform', false);
 });
 
-test('does not install carousel controls for a single promoted ad', function () {
+test('keeps a single promoted ad static and clickable', function () {
     $seller = User::factory()->create();
     $category = showcaseCategory();
     $product = showcaseProduct($seller, $category, 'Only Promoted Item');
@@ -446,15 +495,23 @@ test('does not install carousel controls for a single promoted ad', function () 
     $response = $this->get(route('home'))
         ->assertOk();
 
-    expect($response['heroShowcaseItems'])->toHaveCount(1);
+    $board = showcaseBoard((string) $response->getContent());
+    $ads = showcaseAds($board);
+    $cards = showcaseAdCards($board);
+
+    expect($response['heroShowcaseItems'])->toHaveCount(1)
+        ->and($ads)->toHaveCount(1)
+        ->and(array_column($ads, 'id'))->toBe([$product->id])
+        ->and(substr_count($board, 'data-hero-showcase-ticker-sequence'))->toBe(1)
+        ->and($board)->not->toContain('hero-promotion-ticker__track')
+        ->and($board)->not->toContain('--hero-promotion-ticker-distance')
+        ->and($cards)->toHaveCount(1)
+        ->and($cards[0]['id'])->toBe($product->id)
+        ->and($cards[0]['href'])->toBe(route('products.show', $product->slug));
 
     $response
         ->assertSee('alt="Only Promoted Item"', false)
-        ->assertSee('data-hero-showcase-ticker', false)
-        ->assertDontSee('data-hero-showcase-previous', false)
-        ->assertDontSee('data-hero-showcase-next', false)
-        ->assertDontSee('data-hero-showcase-position', false)
-        ->assertDontSee('window.setInterval', false);
+        ->assertSee('aria-roledescription="group"', false);
 });
 
 test('clicking a promoted product opens its public detail page with buying information', function () {
@@ -488,6 +545,58 @@ test('clicking a promoted product opens its public detail page with buying infor
         ->assertSee(route('checkout.create', $product), false)
         ->assertSee('Log in to buy now')
         ->assertDontSee('private-detail-seller@example.com');
+});
+
+test('each promotion ad card wraps all listing details in one valid product link', function () {
+    $seller = User::factory()->create();
+    $category = showcaseCategory();
+    $firstProduct = showcaseProduct($seller, $category, 'Clickable First Find', [
+        'price_minor' => 125000,
+        'condition' => Product::CONDITION_GOOD,
+    ]);
+    $secondProduct = showcaseProduct($seller, $category, 'Clickable Second Find', [
+        'price_minor' => 225000,
+        'condition' => Product::CONDITION_LIKE_NEW,
+    ]);
+    $images = collect([
+        $firstProduct->id => showcaseImage($firstProduct),
+        $secondProduct->id => showcaseImage($secondProduct),
+    ]);
+    $package = showcasePackage(PromotionPackage::CODE_BASIC);
+
+    showcasePromotion($seller, $firstProduct, $package);
+    showcasePromotion($seller, $secondProduct, $package);
+
+    $board = showcaseBoard((string) $this->get(route('home'))->assertOk()->getContent());
+    $cards = showcaseAdCards($board);
+    $products = collect([$firstProduct, $secondProduct])->keyBy('id');
+
+    expect($cards)->toHaveCount(count(showcaseAds($board)))
+        ->and($cards)->not->toBeEmpty();
+
+    foreach ($cards as $card) {
+        $product = $products->get($card['id']);
+        $image = $images->get($card['id']);
+
+        expect($product)->not->toBeNull();
+        expect($image)->not->toBeNull();
+
+        preg_match_all('/<a\b/i', $card['html'], $anchors);
+
+        expect($card['href'])->toBe(route('products.show', $product->slug));
+        expect($anchors[0])->toHaveCount(1)
+            ->and(substr_count($card['html'], '</a>'))->toBe(1);
+        expect($card['html'])
+            ->toContain(route('product-images.show', [$product->id, $image->id]))
+            ->toContain($product->title)
+            ->toContain($product->formattedPrice())
+            ->toContain($product->conditionLabel())
+            ->not->toContain('<button')
+            ->not->toContain('<form')
+            ->not->toContain('<input')
+            ->not->toContain('<select')
+            ->not->toContain('<textarea');
+    }
 });
 
 test('keeps different promoted ad tiles proportional inside the hero media area', function () {
@@ -578,7 +687,15 @@ test('renders different promoted ads side by side with their own details', funct
     expect($board)->not->toBeEmpty()
         ->and($ads)->toHaveCount(12)
         ->and($sequenceLength)->toBe(6)
-        ->and(array_slice($firstSequence, 0, 3))->toBe([$firstProduct->id, $secondProduct->id, $thirdProduct->id])
+        ->and($firstSequence)->toBe([
+            $firstProduct->id,
+            $secondProduct->id,
+            $firstProduct->id,
+            $secondProduct->id,
+            $firstProduct->id,
+            $thirdProduct->id,
+        ])
+        ->and(showcaseRotationAvoidsAdjacentDuplicates($firstSequence))->toBeTrue()
         ->and(array_count_values($firstSequence))->toBe([
             $firstProduct->id => 3,
             $secondProduct->id => 2,
@@ -634,13 +751,19 @@ test('moves all ads continuously in one direction and loops seamlessly', functio
     $ids = array_column(showcaseAds(showcaseBoard((string) $response->getContent())), 'id');
     $sequenceLength = intdiv(count($ids), 2);
 
+    $firstSequence = array_slice($ids, 0, $sequenceLength);
+
     expect($ids)->toHaveCount(12)
-        ->and(array_slice($ids, 0, $sequenceLength))->toBe(array_slice($ids, $sequenceLength));
+        ->and($firstSequence)->toBe(array_slice($ids, $sequenceLength))
+        ->and(showcaseRotationAvoidsAdjacentDuplicates($firstSequence))->toBeTrue();
 
     $response
         ->assertSee('class="hero-promotion-ticker__track flex h-full w-max"', false)
         ->assertSee('data-hero-showcase-ticker-sequence', false)
-        ->assertSee('style="animation-duration: 54s"', false)
+        ->assertSee('style="--hero-promotion-ticker-distance: -99rem; animation-duration: 50s"', false)
+        ->assertSee('const renderedWidth = firstSequence.getBoundingClientRect().width;', false)
+        ->assertSee('ticker.style.setProperty(\'--hero-promotion-ticker-distance\', `-${renderedWidth}px`);', false)
+        ->assertSee("window.addEventListener('resize', applyTickerTiming);", false)
         ->assertDontSee("direction: 'alternate'", false)
         ->assertDontSee('row.animate(', false)
         ->assertDontSee('hero-showcase:change', false);
@@ -649,7 +772,7 @@ test('moves all ads continuously in one direction and loops seamlessly', functio
 
     expect($css)->toContain('@keyframes hero-promotion-ticker')
         ->toContain('transform: translateX(0);')
-        ->toContain('transform: translateX(-50%);')
+        ->toContain('transform: translateX(var(--hero-promotion-ticker-distance, -50%));')
         ->toContain('animation: hero-promotion-ticker 60s linear infinite;');
 });
 
@@ -692,7 +815,7 @@ test('pauses ticker animation while the board or browser tab is hidden', functio
         ->assertSee('observer.observe(carousel);', false);
 });
 
-test('repeats a single ad seamlessly in both ticker sequences', function () {
+test('keeps a single ad visible without duplicating it or creating a blank gap', function () {
     $seller = User::factory()->create();
     $category = showcaseCategory();
     $product = showcaseProduct($seller, $category, 'Single Ad Find');
@@ -712,14 +835,16 @@ test('repeats a single ad seamlessly in both ticker sequences', function () {
 
     expect($board)->not->toBeEmpty()
         ->and($response['heroShowcaseItems'][0]['imageUrls'])->toHaveCount(2)
-        ->and($ads)->toHaveCount(6)
-        ->and($ids)->toBe(array_fill(0, 6, $product->id))
-        ->and(substr_count($board, 'data-hero-showcase-ticker-sequence'))->toBe(2)
-        ->and(substr_count($board, 'data-hero-showcase-photo'))->toBe(6)
-        ->and(substr_count($board, 'src="'.$firstImageUrl.'"'))->toBe(12)
-        ->and(substr_count($board, 'src="'.$secondImageUrl.'"'))->toBe(12)
-        ->and(substr_count($board, 'hero-promotion-image-track'))->toBe(6)
-        ->and(substr_count($board, 'Sponsored'))->toBe(6);
+        ->and($ads)->toHaveCount(1)
+        ->and($ids)->toBe([$product->id])
+        ->and(substr_count($board, 'data-hero-showcase-ticker-sequence'))->toBe(1)
+        ->and(substr_count($board, 'data-hero-showcase-photo'))->toBe(1)
+        ->and(substr_count($board, 'src="'.$firstImageUrl.'"'))->toBe(2)
+        ->and(substr_count($board, 'src="'.$secondImageUrl.'"'))->toBe(2)
+        ->and(substr_count($board, 'hero-promotion-image-track'))->toBe(1)
+        ->and(substr_count($board, 'Sponsored'))->toBe(1)
+        ->and($board)->toContain('class="flex h-full w-full items-center justify-center"')
+        ->and($board)->not->toContain('class="hero-promotion-ticker__track flex h-full w-max"');
 
     foreach ($ads as $ad) {
         expect($ad['html'])->toContain($product->title)
@@ -727,10 +852,6 @@ test('repeats a single ad seamlessly in both ticker sequences', function () {
             ->and($ad['html'])->toContain($product->conditionLabel())
             ->and($ad['html'])->toContain('Sponsored');
     }
-
-    $response
-        ->assertSee('style="animation-duration: 35s"', false)
-        ->assertDontSee('array_fill(', false);
 });
 
 test('never renders an empty promotion ad', function () {
@@ -774,3 +895,33 @@ test('never renders an empty promotion ad', function () {
 
     $response->assertDontSee('data-hero-showcase-slide', false);
 });
+
+test('excludes archived listings from the promotion board', function (callable $archive) {
+    $seller = User::factory()->create();
+    $category = showcaseCategory();
+    $package = showcasePackage(PromotionPackage::CODE_BASIC);
+
+    $hiddenProduct = showcaseProduct($seller, $category, 'Archived Board Listing');
+    showcaseImage($hiddenProduct);
+    $hiddenPromotion = showcasePromotion($seller, $hiddenProduct, $package);
+
+    $visibleProduct = showcaseProduct($seller, $category, 'Visible Board Listing');
+    showcaseImage($visibleProduct);
+    showcasePromotion($seller, $visibleProduct, $package);
+
+    $archive($hiddenProduct);
+
+    $response = $this->get(route('home'))
+        ->assertOk();
+    $board = showcaseBoard((string) $response->getContent());
+    $ids = array_column(showcaseAds($board), 'id');
+
+    expect($hiddenPromotion->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($ids)->toBe([$visibleProduct->id])
+        ->and($response['heroShowcaseItems'])->toHaveCount(1);
+
+    $response->assertDontSee('Archived Board Listing', false);
+})->with([
+    'individually archived listing' => [fn (Product $product): bool => (bool) $product->forceFill(['archived_at' => now()])->save()],
+    'seller archived listing' => [fn (Product $product): bool => (bool) $product->forceFill(['seller_archived_at' => now()])->save()],
+]);

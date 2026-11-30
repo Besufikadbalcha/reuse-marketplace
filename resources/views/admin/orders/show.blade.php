@@ -40,6 +40,44 @@
                     <div><dt class="text-sage-700 dark:text-mint-100/70">{{ __('Dispute reason') }}</dt><dd class="whitespace-pre-line font-semibold text-forest-900 dark:text-white">{{ $item->buyer_dispute_reason ?: __('—') }}</dd></div>
                 </dl>
 
+                @if ($item->hasUnresolvedDispute() && $order->status !== \App\Models\Order::STATUS_CANCELLED)
+                    <form method="POST" action="{{ route('admin.orders.items.resolve-dispute', [$order, $item]) }}" class="mt-5 space-y-3 border-t border-sage-200 pt-5 dark:border-white/10">
+                        @csrf
+                        <div>
+                            <label for="resolution-note-{{ $item->id }}" class="block text-sm font-semibold text-forest-800 dark:text-mint-100">{{ __('Resolve dispute') }}</label>
+                            <p class="mt-1 text-xs text-sage-700 dark:text-mint-100/70">{{ __('Restores the previous fulfillment status and notifies the buyer and seller.') }}</p>
+                        </div>
+                        <div class="space-y-2">
+                            <label for="resolution-note-{{ $item->id }}" class="sr-only">{{ __('Resolution note') }}</label>
+                            <textarea id="resolution-note-{{ $item->id }}" name="note" rows="3" maxlength="1000" required placeholder="{{ __('Explain the resolution...') }}" class="block w-full rounded-2xl border border-sage-200 bg-white/85 px-4 py-3.5 text-base text-forest-900 shadow-sm focus:border-forest-600 focus:ring-4 focus:ring-forest-600/15 dark:border-white/15 dark:bg-white/5 dark:text-white dark:focus:border-mint-300 dark:focus:ring-mint-300/15">{{ old('note') }}</textarea>
+                            @error('note')
+                                <p class="text-xs text-red-700 dark:text-red-300">{{ $message }}</p>
+                            @enderror
+                        </div>
+                        <x-gradient-button type="submit">{{ __('Resolve dispute') }}</x-gradient-button>
+                    </form>
+                @endif
+
+                @if ($item->dispute_resolved_at)
+                    <div class="mt-5 border-t border-sage-200 pt-5 dark:border-white/10">
+                        <h3 class="text-xs font-semibold uppercase tracking-widest text-forest-600 dark:text-mint-300">{{ __('Dispute resolution') }}</h3>
+                        <dl class="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+                            <div>
+                                <dt class="text-sage-700 dark:text-mint-100/70">{{ __('Resolved at') }}</dt>
+                                <dd class="font-semibold text-forest-900 dark:text-white">{{ $item->dispute_resolved_at?->format('Y-m-d H:i:s') }}</dd>
+                            </div>
+                            <div>
+                                <dt class="text-sage-700 dark:text-mint-100/70">{{ __('Resolved by') }}</dt>
+                                <dd class="font-semibold text-forest-900 dark:text-white">{{ $item->disputeResolvedBy?->name ?? __('Unknown') }}</dd>
+                            </div>
+                            <div class="sm:col-span-2">
+                                <dt class="text-sage-700 dark:text-mint-100/70">{{ __('Resolution note') }}</dt>
+                                <dd class="whitespace-pre-line font-semibold text-forest-900 dark:text-white">{{ $item->dispute_resolution_note }}</dd>
+                            </div>
+                        </dl>
+                    </div>
+                @endif
+
                 <div class="mt-5 border-t border-sage-200 pt-5 dark:border-white/10">
                     <h3 class="text-xs font-semibold uppercase tracking-widest text-forest-600 dark:text-mint-300">{{ __('Status history') }}</h3>
                     <div class="mt-3 grid gap-2 text-sm">

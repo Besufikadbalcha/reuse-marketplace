@@ -6,7 +6,7 @@
     <x-page-heading
         :eyebrow="__('Seller workspace')"
         :title="__('Seller orders')"
-        :description="__('Manage fulfillment, record cash received at handover, and complete orders only after buyer confirmation.')"
+        :description="__('Confirm or reject pending orders, arrange pickup or delivery, and record cash received at handover. Items complete automatically when buyers confirm receipt.')"
     />
 
     <x-account-tabs active="sales" />
@@ -63,18 +63,18 @@
                                     </div>
                                     <x-badge :tone="$itemTone">{{ $item->fulfillmentStatusLabel() }}</x-badge>
                                 </div>
+                                <x-order-next-action :item="$item" audience="seller" />
                                 @if (! $orderIsCancelled)
                                     <div class="mt-3 flex flex-wrap gap-2">
                                         @if ($item->canBeConfirmedBySeller())
-                                            <form method="POST" action="{{ route('seller.orders.confirm', [$order, $item]) }}">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Confirm') }}</x-button></form>
+                                            <form method="POST" action="{{ route('seller.orders.confirm', [$order, $item]) }}" onsubmit="return confirm('{{ __('Confirm this order and start fulfillment?') }}')">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Confirm') }}</x-button></form>
+                                            <form method="POST" action="{{ route('seller.orders.reject', [$order, $item]) }}" onsubmit="return confirm('{{ __('Reject this pending order? The buyer will be notified.') }}')">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Reject') }}</x-button></form>
                                         @elseif ($item->canBeMarkedReadyForPickup())
                                             <form method="POST" action="{{ route('seller.orders.ready-for-pickup', [$order, $item]) }}">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Ready for pickup') }}</x-button></form>
                                         @elseif ($item->canBeMarkedOutForDelivery())
                                             <form method="POST" action="{{ route('seller.orders.out-for-delivery', [$order, $item]) }}">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Out for delivery') }}</x-button></form>
                                         @elseif ($item->canSellerRecordCashReceived())
-                                            <form method="POST" action="{{ route('seller.orders.cash-received', [$order, $item]) }}">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Record cash received') }}</x-button></form>
-                                        @elseif ($item->canBeCompletedBySeller())
-                                            <form method="POST" action="{{ route('seller.orders.complete', [$order, $item]) }}">@csrf<x-button type="submit" class="w-auto">{{ __('Mark complete') }}</x-button></form>
+                                            <form method="POST" action="{{ route('seller.orders.cash-received', [$order, $item]) }}" onsubmit="return confirm('{{ __('Record cash only after you have physically received it from the buyer.') }}')">@csrf<x-button type="submit" variant="secondary" class="w-auto">{{ __('Record cash received') }}</x-button></form>
                                         @endif
                                     </div>
                                 @endif

@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use App\Http\Requests\StoreSellerProductRequest;
 use App\Http\Requests\UpdateSellerProductRequest;
 use App\Models\Category;
+use App\Models\Favorite;
 use App\Models\Location;
+use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProductPromotion;
@@ -60,11 +62,23 @@ class SellerProductController extends Controller
             ) ?? $promotions->first())
             ->keyBy(fn (ProductPromotion $promotion): int => (int) $promotion->product_id);
 
+        $user = $request->user();
+        $summary = [
+            'activeListings' => $user->activeApprovedListingsCount(),
+            'orders' => Order::query()->forSeller($user)->where('status', '!=', Order::STATUS_CANCELLED)->count(),
+            'completedSales' => $user->completedTradesCount(),
+            'favoritesReceived' => Favorite::query()
+                ->whereHas('product', fn (Builder $query): Builder => $query->where('seller_id', $user->id))
+                ->count(),
+            'activePromotions' => ProductPromotion::query()->forSeller((int) $user->id)->active()->count(),
+        ];
+
         return view('seller.products.index', [
             'products' => $products,
             'statuses' => $this->statuses(),
             'status' => $status,
             'promotionsByProductId' => $promotionsByProductId,
+            'summary' => $summary,
         ]);
     }
 

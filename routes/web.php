@@ -1,28 +1,42 @@
 <?php
 
+use App\Http\Controllers\AdminDashboardController;
 use App\Http\Controllers\AdminOrderController;
 use App\Http\Controllers\AdminProductController;
 use App\Http\Controllers\AdminProductImageController;
 use App\Http\Controllers\AdminPromotionController;
 use App\Http\Controllers\AdminPromotionProofController;
+use App\Http\Controllers\AdminReportController;
 use App\Http\Controllers\AdminSellerController;
+use App\Http\Controllers\ConversationController;
+use App\Http\Controllers\FavoriteController;
 use App\Http\Controllers\ForgotPasswordController;
 use App\Http\Controllers\LegalController;
 use App\Http\Controllers\LocaleController;
 use App\Http\Controllers\LoginController;
+use App\Http\Controllers\MessageController;
+use App\Http\Controllers\MessageImageController;
 use App\Http\Controllers\NotificationController;
+use App\Http\Controllers\OfferController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\ProductImageController;
 use App\Http\Controllers\ProductSuggestionController;
 use App\Http\Controllers\RegisterController;
+use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ResetPasswordController;
+use App\Http\Controllers\SellerAnalyticsController;
 use App\Http\Controllers\SellerOrderController;
 use App\Http\Controllers\SellerProductController;
 use App\Http\Controllers\SellerProductImageController;
 use App\Http\Controllers\SellerProfileController;
 use App\Http\Controllers\SellerPromotionController;
 use App\Http\Controllers\SellerPromotionProofController;
+use App\Http\Controllers\SellerReputationInsightsController;
+use App\Http\Controllers\SellerReviewController;
+use App\Http\Controllers\SellerStorefrontController;
+use App\Http\Controllers\SellerStorefrontLogoController;
+use App\Http\Controllers\SellerVerificationDocumentController;
 use App\Http\Controllers\ThemeController;
 use Illuminate\Support\Facades\Route;
 
@@ -80,6 +94,39 @@ Route::middleware('auth')->group(function () {
     Route::patch('/notifications/read-all', [NotificationController::class, 'readAll'])->name('notifications.readAll');
     Route::patch('/notifications/{notification}/read', [NotificationController::class, 'read'])->name('notifications.read');
 
+    Route::get('/messages', [ConversationController::class, 'index'])->name('conversations.index');
+    Route::post('/products/{product:slug}/messages', [ConversationController::class, 'store'])->name('conversations.store');
+    Route::get('/messages/{conversation}', [ConversationController::class, 'show'])->name('conversations.show');
+    Route::post('/messages/{conversation}/messages', [MessageController::class, 'store'])
+        ->middleware('throttle:messages')
+        ->name('messages.store');
+    Route::get('/messages/{conversation}/images/{message}', [MessageImageController::class, 'show'])
+        ->scopeBindings()
+        ->name('messages.images.show');
+
+    Route::get('/favorites', [FavoriteController::class, 'index'])->name('favorites.index');
+    Route::post('/products/{product:slug}/favorite', [FavoriteController::class, 'store'])->name('products.favorite');
+    Route::delete('/products/{product:slug}/favorite', [FavoriteController::class, 'destroy'])->name('products.unfavorite');
+
+    Route::get('/products/{product:slug}/report', [ReportController::class, 'createProduct'])->name('reports.products.create');
+    Route::post('/products/{product:slug}/report', [ReportController::class, 'storeProduct'])->name('reports.products.store');
+    Route::get('/sellers/{seller}/report', [ReportController::class, 'createSeller'])->name('reports.sellers.create');
+    Route::post('/sellers/{seller}/report', [ReportController::class, 'storeSeller'])->name('reports.sellers.store');
+
+    Route::get('/offers', [OfferController::class, 'index'])->name('offers.index');
+    Route::get('/products/{product:slug}/offers/create', [OfferController::class, 'create'])->name('offers.create');
+    Route::post('/products/{product:slug}/offers', [OfferController::class, 'store'])->middleware('throttle:offers')->name('offers.store');
+    Route::get('/offers/{offer}', [OfferController::class, 'show'])->name('offers.show');
+    Route::post('/offers/{offer}/accept', [OfferController::class, 'accept'])->middleware('throttle:offers')->name('offers.accept');
+    Route::post('/offers/{offer}/reject', [OfferController::class, 'reject'])->middleware('throttle:offers')->name('offers.reject');
+    Route::post('/offers/{offer}/counter', [OfferController::class, 'counter'])->middleware('throttle:offers')->name('offers.counter');
+    Route::delete('/offers/{offer}', [OfferController::class, 'withdraw'])->middleware('throttle:offers')->name('offers.withdraw');
+
+    Route::get('/orders/{order}/items/{orderItem}/review', [SellerReviewController::class, 'create'])->name('reviews.create');
+    Route::post('/orders/{order}/items/{orderItem}/review', [SellerReviewController::class, 'store'])->name('reviews.store');
+    Route::get('/reviews/{review}/edit', [SellerReviewController::class, 'edit'])->name('reviews.edit');
+    Route::put('/reviews/{review}', [SellerReviewController::class, 'update'])->name('reviews.update');
+
     Route::get('/products/{product:slug}/checkout', [OrderController::class, 'create'])->name('checkout.create');
     Route::post('/products/{product:slug}/checkout', [OrderController::class, 'store'])->middleware('throttle:checkout')->name('checkout.store');
     Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
@@ -88,13 +135,23 @@ Route::middleware('auth')->group(function () {
     Route::post('/orders/{order}/items/{orderItem}/confirm-received', [OrderController::class, 'confirmReceived'])->name('orders.items.confirm-received');
     Route::post('/orders/{order}/items/{orderItem}/report-problem', [OrderController::class, 'reportProblem'])->middleware('throttle:order-cancellation')->name('orders.items.report-problem');
 
+    Route::get('/seller/analytics', [SellerAnalyticsController::class, 'index'])->name('seller.analytics.index');
+    Route::get('/seller/reputation', [SellerReputationInsightsController::class, 'index'])->name('seller.reputation.index');
+
+    Route::get('/seller/storefront', [SellerStorefrontController::class, 'edit'])->name('seller.storefront.edit');
+    Route::put('/seller/storefront', [SellerStorefrontController::class, 'update'])->name('seller.storefront.update');
+    Route::post('/seller/storefront/verification', [SellerStorefrontController::class, 'submitVerification'])->name('seller.storefront.verification.submit');
+    Route::get('/seller/storefront/logo', [SellerStorefrontLogoController::class, 'show'])->name('seller.storefront.logo.show');
+    Route::get('/seller/storefront/verification/documents/{document}', [SellerVerificationDocumentController::class, 'show'])
+        ->name('seller.storefront.verification.documents.show');
+
     Route::get('/seller/orders', [SellerOrderController::class, 'index'])->name('seller.orders.index');
     Route::get('/seller/orders/{order}', [SellerOrderController::class, 'show'])->name('seller.orders.show');
     Route::post('/seller/orders/{order}/items/{orderItem}/confirm', [SellerOrderController::class, 'confirm'])->name('seller.orders.confirm');
+    Route::post('/seller/orders/{order}/items/{orderItem}/reject', [SellerOrderController::class, 'reject'])->middleware('throttle:order-cancellation')->name('seller.orders.reject');
     Route::post('/seller/orders/{order}/items/{orderItem}/ready-for-pickup', [SellerOrderController::class, 'readyForPickup'])->name('seller.orders.ready-for-pickup');
     Route::post('/seller/orders/{order}/items/{orderItem}/out-for-delivery', [SellerOrderController::class, 'outForDelivery'])->name('seller.orders.out-for-delivery');
     Route::post('/seller/orders/{order}/items/{orderItem}/cash-received', [SellerOrderController::class, 'recordCashReceived'])->name('seller.orders.cash-received');
-    Route::post('/seller/orders/{order}/items/{orderItem}/complete', [SellerOrderController::class, 'complete'])->name('seller.orders.complete');
 
     Route::get('/seller/products', [SellerProductController::class, 'index'])->name('seller.products.index');
     Route::get('/seller/products/create', [SellerProductController::class, 'create'])->name('seller.products.create');
@@ -119,6 +176,7 @@ Route::middleware('auth')->group(function () {
 });
 
 Route::middleware(['auth', 'can:moderateProducts'])->prefix('admin')->as('admin.')->group(function () {
+    Route::get('/', [AdminDashboardController::class, 'index'])->name('dashboard.index');
     Route::get('/sellers', [AdminSellerController::class, 'index'])->name('sellers.index');
     Route::get('/sellers/{seller}', [AdminSellerController::class, 'show'])->name('sellers.show');
     Route::post('/sellers/{seller}/archive', [AdminSellerController::class, 'archive'])->name('sellers.archive');
@@ -149,4 +207,11 @@ Route::middleware(['auth', 'can:moderateProducts'])->prefix('admin')->as('admin.
 
     Route::get('/orders', [AdminOrderController::class, 'index'])->name('orders.index');
     Route::get('/orders/{order}', [AdminOrderController::class, 'show'])->name('orders.show');
+    Route::post('/orders/{order}/items/{orderItem}/resolve-dispute', [AdminOrderController::class, 'resolveDispute'])->name('orders.items.resolve-dispute');
+
+    Route::get('/reports', [AdminReportController::class, 'index'])->name('reports.index');
+    Route::get('/reports/{report}', [AdminReportController::class, 'show'])->name('reports.show');
+    Route::post('/reports/{report}/review', [AdminReportController::class, 'review'])->name('reports.review');
+    Route::post('/reports/{report}/dismiss', [AdminReportController::class, 'dismiss'])->name('reports.dismiss');
+    Route::post('/reports/{report}/archive', [AdminReportController::class, 'archiveProduct'])->name('reports.archive');
 });

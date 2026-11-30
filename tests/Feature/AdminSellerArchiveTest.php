@@ -1,10 +1,21 @@
 <?php
 
+use App\Models\Category;
+use App\Models\Conversation;
+use App\Models\Favorite;
+use App\Models\Message;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
+use App\Models\ProductImage;
+use App\Models\ProductPromotion;
+use App\Models\PromotionPackage;
+use App\Models\PromotionPaymentSubmission;
+use App\Models\Report;
 use App\Models\SellerArchiveEvent;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 function sellerArchiveTestProduct(User $seller, array $attributes = []): Product
 {
@@ -322,4 +333,120 @@ test('the seller detail page shows archive history and only eligible restoration
         ->assertSee('Individually archived')
         ->assertSee(route('admin.sellers.listings.restore', $seller), false)
         ->assertSee('value="'.$eligible->id.'"', false);
+});
+
+test('archiving a seller preserves promotion history and hides the listing from promotion display', function () {
+    Storage::fake('local');
+
+    $admin = User::factory()->admin()->create();
+    $seller = User::factory()->create(['name' => 'Promotion Archive Seller']);
+    $category = Category::factory()->create(['name' => 'Promotion Archive Category']);
+    $package = PromotionPackage::factory()->create();
+
+    $hiddenListing = Product::factory()
+        ->for($seller, 'seller')
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Archived Promotion Listing']);
+    $hiddenImagePath = 'seller-products/'.$seller->id.'/archived.jpg';
+    Storage::disk('local')->put($hiddenImagePath, 'archived-image');
+    ProductImage::factory()->for($hiddenListing, 'product')->create(['path' => $hiddenImagePath]);
+
+    $hiddenPromotion = ProductPromotion::factory()
+        ->for($seller, 'seller')
+        ->for($hiddenListing, 'product')
+        ->for($package, 'package')
+        ->active()
+        ->create([
+            'starts_at' => now()->subMinute(),
+            'ends_at' => now()->addDay(),
+        ]);
+    $submission = PromotionPaymentSubmission::factory()
+        ->for($hiddenPromotion, 'promotion')
+        ->approved()
+        ->create();
+
+    $visibleSeller = User::factory()->create();
+    $visibleListing = Product::factory()
+        ->for($visibleSeller, 'seller')
+        ->for($category, 'category')
+        ->approved()
+        ->create(['title' => 'Visible Promotion Control']);
+    $visibleImagePath = 'seller-products/'.$visibleSeller->id.'/visible.jpg';
+    Storage::disk('local')->put($visibleImagePath, 'visible-image');
+    ProductImage::factory()->for($visibleListing, 'product')->create(['path' => $visibleImagePath]);
+    ProductPromotion::factory()
+        ->for($visibleSeller, 'seller')
+        ->for($visibleListing, 'product')
+        ->for($package, 'package')
+        ->active()
+        ->create([
+            'starts_at' => now()->subMinute(),
+            'ends_at' => now()->addDay(),
+        ]);
+
+    $this->actingAs($admin)
+        ->post(route('admin.sellers.archive', $seller), ['reason' => 'Promotion review.'])
+        ->assertRedirect(route('admin.sellers.show', $seller));
+
+    expect($hiddenListing->fresh()->isSellerArchived())->toBeTrue()
+        ->and($hiddenPromotion->fresh()->status)->toBe(ProductPromotion::STATUS_ACTIVE)
+        ->and($hiddenPromotion->fresh()->open_product_id)->toBe($hiddenListing->id)
+        ->and($submission->fresh()->status)->toBe(PromotionPaymentSubmission::STATUS_APPROVED);
+
+    $response = $this->get(route('home'))->assertOk();
+
+    expect(array_column($response['heroShowcaseItems'], 'id'))->toBe([$visibleListing->id]);
+
+    $response
+        ->assertSee('Visible Promotion Control')
+        ->assertDontSee('Archived Promotion Listing');
+});
+
+test('archiving a seller preserves reports favorites conversations and messages', function () {
+    $admin = User::factory()->admin()->create();
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    $listing = sellerArchiveTestProduct($seller, [
+        'title' => 'Seller History Listing',
+        'status' => Product::STATUS_APPROVED,
+    ]);
+
+    $reportId = DB::table('product_reports')->insertGetId([
+        'reporter_id' => $buyer->id,
+        'product_id' => $listing->id,
+        'reason' => Report::REASON_OTHER,
+        'status' => Report::STATUS_OPEN,
+        'open_token' => 'product:'.$listing->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    $favorite = Favorite::factory()
+        ->for($buyer, 'user')
+        ->for($listing, 'product')
+        ->create();
+    $conversation = Conversation::factory()
+        ->for($buyer, 'buyer')
+        ->for($seller, 'seller')
+        ->for($listing, 'product')
+        ->create();
+    $message = Message::factory()
+        ->for($conversation, 'conversation')
+        ->for($buyer, 'sender')
+        ->create();
+
+    $this->actingAs($admin)
+        ->post(route('admin.sellers.archive', $seller), ['reason' => 'History review.'])
+        ->assertRedirect(route('admin.sellers.show', $seller));
+
+    $this->assertDatabaseHas('product_reports', [
+        'id' => $reportId,
+        'product_id' => $listing->id,
+    ]);
+
+    expect($seller->fresh()->isArchived())->toBeTrue()
+        ->and($listing->fresh()->seller_archived_at)->not->toBeNull()
+        ->and($favorite->fresh())->not->toBeNull()
+        ->and($conversation->fresh())->not->toBeNull()
+        ->and($message->fresh())->not->toBeNull();
 });

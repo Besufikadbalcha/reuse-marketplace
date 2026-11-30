@@ -46,6 +46,14 @@ return [
             'report' => false,
         ],
 
+        'verification_documents' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/seller-verifications'),
+            'serve' => false,
+            'throw' => false,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

@@ -2,12 +2,15 @@
 
 namespace App\Providers;
 
+use App\Models\Conversation;
 use App\Models\User;
 use App\Notifications\MarketplaceNotification;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
@@ -60,7 +63,15 @@ class AppServiceProvider extends ServiceProvider
             return Limit::perMinute(5)->by(($request->user()?->id ?? 'guest').'|'.$request->ip());
         });
 
-        Gate::define('moderateProducts', fn (User $user): bool => $user->isAdmin());
+        RateLimiter::for('messages', function (Request $request): Limit {
+            return Limit::perMinute(10)->by($request->user()?->id ?? 'guest');
+        });
+
+        RateLimiter::for('offers', function (Request $request): Limit {
+            return Limit::perMinute(10)->by($request->user()?->id ?? 'guest');
+        });
+
+        Gate::define('moderateProducts', fn (User $user): bool => $user->isActiveAdmin());
 
         View::composer('components.site-header', function (\Illuminate\Contracts\View\View $view): void {
             $user = auth()->user();
@@ -78,6 +89,32 @@ class AppServiceProvider extends ServiceProvider
                 'unreadNotificationsCount' => $user->unreadNotifications()->count(),
                 'notificationDropdownItems' => $user->notifications()->latest()->limit(30)->get(),
             ]);
+        });
+
+        View::composer('components.account-tabs', function (\Illuminate\Contracts\View\View $view): void {
+            $user = auth()->user();
+
+            if ($user === null || ! Schema::hasTable('conversations') || ! Schema::hasTable('messages')) {
+                $view->with('unreadMessagesCount', 0);
+
+                return;
+            }
+
+            $unreadMessagesCount = Conversation::query()
+                ->where('buyer_id', $user->id)
+                ->whereHas('messages', fn (Builder $query): Builder => $query
+                    ->whereColumn('sender_id', 'conversations.seller_id')
+                    ->whereNull('read_at'))
+                ->count();
+
+            $sellerUnreadMessagesCount = Conversation::query()
+                ->where('seller_id', $user->id)
+                ->whereHas('messages', fn (Builder $query): Builder => $query
+                    ->whereColumn('sender_id', 'conversations.buyer_id')
+                    ->whereNull('read_at'))
+                ->count();
+
+            $view->with('unreadMessagesCount', $unreadMessagesCount + $sellerUnreadMessagesCount);
         });
     }
 }

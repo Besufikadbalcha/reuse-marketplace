@@ -60,9 +60,12 @@
 
                     <div class="mt-6 grid gap-3 border-t border-sage-200 pt-5 dark:border-white/10">
                         @foreach ($order->items as $item)
-                            <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-                                <span class="font-medium text-forest-900 dark:text-white">{{ $item->product_title }}</span>
-                                <span class="text-sage-700 dark:text-mint-100/70">{{ __('Quantity :quantity', ['quantity' => $item->quantity]) }}</span>
+                            <div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+                                    <span class="font-medium text-forest-900 dark:text-white">{{ $item->product_title }}</span>
+                                    <span class="text-sage-700 dark:text-mint-100/70">{{ __('Quantity :quantity', ['quantity' => $item->quantity]) }}</span>
+                                </div>
+                                <x-order-next-action :item="$item" class="mt-2" />
                             </div>
                         @endforeach
                     </div>

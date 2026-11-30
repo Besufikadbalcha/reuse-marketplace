@@ -454,6 +454,38 @@ test('location dropdown offers every active database location', function () {
         ->toBe(['Available City', 'Empty City']);
 });
 
+test('location combobox exposes an accessible listbox and valid empty state', function () {
+    Location::query()->create(['name' => 'Accessible City']);
+
+    $response = $this->get(route('home'))->assertOk();
+
+    $response
+        ->assertSee('<div id="filter-location-options" role="listbox" aria-label="'.__('Location').'">', false)
+        ->assertSee('role="option"', false)
+        ->assertSee('aria-selected="false"', false)
+        ->assertSee(__('No locations found'));
+
+    $previousInternalErrors = libxml_use_internal_errors(true);
+    $document = new DOMDocument;
+    $document->loadHTML((string) $response->getContent());
+    libxml_clear_errors();
+    libxml_use_internal_errors($previousInternalErrors);
+
+    $xpath = new DOMXPath($document);
+    $listbox = $xpath->query('//*[@id="filter-location-options"]')->item(0);
+    $empty = $xpath->query('//*[@data-location-empty]')->item(0);
+
+    expect($listbox)->toBeInstanceOf(DOMElement::class)
+        ->and($empty)->toBeInstanceOf(DOMElement::class)
+        ->and($empty->parentNode)->not->toBe($listbox);
+
+    foreach (iterator_to_array($listbox->childNodes) as $child) {
+        if ($child instanceof DOMElement) {
+            expect($child->getAttribute('role'))->toBe('option');
+        }
+    }
+});
+
 test('location filter excludes unavailable and unapproved products', function () {
     $location = Location::query()->create(['name' => 'Filtered City']);
 
@@ -980,13 +1012,13 @@ test('product detail ranks eligible similar adverts by category condition and pr
         ->assertSee('Similar adverts')
         ->assertSee('Premium Bike')
         ->assertSee('Near Bike')
-        ->assertSee(route('products.show', $nearSameCategory->slug), false);
+        ->assertSee(route('products.show', $nearSameCategory->slug), false)
+        ->assertDontSee(route('products.show', $nearOtherCategory->slug), false);
 
     expect($response->viewData('similarProducts')->pluck('id')->all())->toBe([
         $betterConditionSameCategory->id,
         $nearSameCategory->id,
         $farSameCategory->id,
-        $nearOtherCategory->id,
     ]);
 });
 

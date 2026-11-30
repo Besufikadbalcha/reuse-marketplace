@@ -5,13 +5,15 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderItemStatusHistory;
-use App\Notifications\SellerItemCompletedNotification;
+use App\Notifications\PromotionResumedNotification;
 use App\Notifications\SellerItemConfirmedNotification;
+use App\Notifications\SellerRejectedOrderNotification;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class SellerOrderController extends Controller
 {
@@ -60,6 +62,60 @@ class SellerOrderController extends Controller
         });
     }
 
+    public function reject(Request $request, Order $order, OrderItem $orderItem): RedirectResponse
+    {
+        $reason = trim((string) $request->string('reason'));
+        throw_if(mb_strlen($reason) > 1000, ValidationException::withMessages([
+            'reason' => __('Please keep the rejection reason under 1000 characters.'),
+        ]));
+
+        $seller = $request->user();
+        $restoredPromotion = null;
+        $rejectedItem = null;
+
+        DB::transaction(function () use ($order, $orderItem, $seller, $reason, &$restoredPromotion, &$rejectedItem): void {
+            $item = OrderItem::query()
+                ->forSeller($seller)
+                ->whereKey($orderItem->id)
+                ->where('order_id', $order->id)
+                ->whereHas('order', fn (Builder $query): Builder => $query->lockForUpdate())
+                ->with('order')
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            abort_if($item->order->status !== Order::STATUS_PENDING, 409, __('Only pending orders can be rejected.'));
+            abort_if($item->order->status === Order::STATUS_CANCELLED, 409, __('Cancelled orders cannot be changed.'));
+            abort_unless($item->canBeRejectedBySeller(), 409, __('Only pending items can be rejected.'));
+
+            $from = $item->fulfillmentStatus();
+            $item->fulfillment_status = OrderItem::FULFILLMENT_REJECTED;
+            $item->save();
+
+            OrderItemStatusHistory::create([
+                'order_id' => $order->id,
+                'order_item_id' => $item->id,
+                'actor_id' => $seller->id,
+                'actor_role' => 'seller',
+                'from_status' => $from,
+                'to_status' => OrderItem::FULFILLMENT_REJECTED,
+                'note' => $reason !== '' ? $reason : __('Order rejected by seller.'),
+            ]);
+
+            $item->order->refreshAggregateStatus();
+            $restoredPromotion = $item->order->releaseReservationForItem($item);
+            $rejectedItem = $item;
+        }, attempts: 3);
+
+        $order->buyer?->notify(new SellerRejectedOrderNotification($order, $rejectedItem));
+        if ($restoredPromotion !== null) {
+            $restoredPromotion->seller?->notify(new PromotionResumedNotification($restoredPromotion));
+        }
+
+        return redirect()->route('seller.orders.show', $order)
+            ->with('status', __('Order rejected. The buyer has been notified.'))
+            ->with('status_key', 'order_rejected');
+    }
+
     public function readyForPickup(Request $request, Order $order, OrderItem $orderItem): RedirectResponse
     {
         return $this->transition($request, $order, $orderItem, function (OrderItem $item): array {
@@ -89,18 +145,6 @@ class SellerOrderController extends Controller
             $item->seller_cash_received_by = auth()->id();
 
             return [OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION, 'item_cash_received', __('Cash receipt recorded. Waiting for buyer confirmation.'), null];
-        });
-    }
-
-    public function complete(Request $request, Order $order, OrderItem $orderItem): RedirectResponse
-    {
-        return $this->transition($request, $order, $orderItem, function (OrderItem $item): array {
-            abort_unless($item->seller_cash_received_at !== null, 409, __('Cash must be recorded before completion.'));
-            abort_unless($item->buyer_confirmed_received_at !== null, 409, __('This item can only be completed after buyer confirmation.'));
-            abort_unless(! $item->isDisputed(), 409, __('Disputed items cannot be completed.'));
-            abort_unless($item->fulfillmentStatus() === OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION, 409, __('This item can only be completed after buyer confirmation.'));
-
-            return [OrderItem::FULFILLMENT_COMPLETED, 'item_completed', __('Item marked complete.'), new SellerItemCompletedNotification($item->order, $item)];
         });
     }
 
@@ -198,6 +242,7 @@ class SellerOrderController extends Controller
             OrderItem::FULFILLMENT_AWAITING_BUYER_CONFIRMATION => __('Cash received - awaiting buyer confirmation'),
             OrderItem::FULFILLMENT_COMPLETED => __('Completed'),
             OrderItem::FULFILLMENT_DISPUTED => __('Disputed'),
+            OrderItem::FULFILLMENT_REJECTED => __('Rejected'),
         ];
     }
 }

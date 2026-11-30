@@ -2,18 +2,22 @@
 
 namespace App\Http\Controllers;
 
+use App\CreateOrderAction;
 use App\Http\Requests\StoreOrderRequest;
+use App\Models\Offer;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\OrderItemStatusHistory;
 use App\Models\Product;
-use App\Models\ProductPromotion;
+use App\Models\SellerReview;
+use App\Models\User;
 use App\Notifications\NewOrderNotification;
 use App\Notifications\OrderCancelledNotification;
 use App\Notifications\OrderPlacedNotification;
 use App\Notifications\PromotionResumedNotification;
 use App\Notifications\PromotionStoppedAfterOrderNotification;
-use Illuminate\Database\QueryException;
+use App\Notifications\SellerItemCompletedNotification;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -23,17 +27,49 @@ use Illuminate\View\View;
 
 class OrderController extends Controller
 {
+    public function __construct(private readonly CreateOrderAction $createOrder) {}
+
     public function create(Request $request, Product $product): View|RedirectResponse
     {
+        Offer::releaseExpiredHolds();
+
         $product = $this->publiclyVisibleProduct($product);
         abort_if($product->isOwnedBy($request->user()), 403, __('Sellers cannot buy their own products.'));
 
-        if (! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
+        /** @var User $buyer */
+        $buyer = $request->user();
+        $offer = null;
+        $checkoutAmountMinor = (int) $product->price_minor;
+        $offerId = $request->query('offer_id');
+
+        if ($offerId !== null) {
+            if (! is_numeric($offerId) || (int) $offerId <= 0) {
+                return redirect()->route('products.show', $product->slug)
+                    ->with('error', __('This offer is no longer available for checkout.'));
+            }
+
+            $offer = Offer::query()
+                ->whereKey((int) $offerId)
+                ->where('buyer_id', $buyer->id)
+                ->where('product_id', $product->id)
+                ->first();
+
+            if (! $offer?->isCheckoutReadyFor($buyer) || $product->reservation_token !== $offer->checkout_hold_token) {
+                return redirect()->route('products.show', $product->slug)
+                    ->with('error', __('This offer is no longer available for checkout.'));
+            }
+
+            $checkoutAmountMinor = (int) $offer->amount_minor;
+        }
+
+        if ($offer === null && ! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
             return redirect()->route('products.show', $product->slug)->with('error', __('This item is no longer available.'));
         }
 
         return view('checkout.create', [
             'product' => $product,
+            'offer' => $offer,
+            'checkoutAmountMinor' => $checkoutAmountMinor,
             'idempotencyKey' => (string) Str::uuid(),
             'fulfillmentMethods' => [
                 Order::FULFILLMENT_PICKUP => __('Pickup'),
@@ -45,128 +81,52 @@ class OrderController extends Controller
 
     public function store(StoreOrderRequest $request, Product $product): RedirectResponse
     {
+        /** @var User $buyer */
         $buyer = $request->user();
-        $validated = $request->safe()->only(['idempotency_key', 'fulfillment_method', 'contact_name', 'contact_phone', 'delivery_address']);
+        $validated = $request->safe()->only([
+            'idempotency_key',
+            'offer_id',
+            'fulfillment_method',
+            'contact_name',
+            'contact_phone',
+            'delivery_address',
+        ]);
         $product = $this->publiclyVisibleProduct($product);
-        abort_if($product->isOwnedBy($request->user()), 403, __('Sellers cannot buy their own products.'));
+        abort_if($product->isOwnedBy($buyer), 403, __('Sellers cannot buy their own products.'));
 
-        $idempotencyKey = $validated['idempotency_key'];
-        $replayedOrder = $this->findReplay($buyer->id, $idempotencyKey, $product->id);
-        if ($replayedOrder !== null) {
-            return redirect()->route('orders.show', $replayedOrder)->with('status', __('This order was already placed.'));
-        }
+        $hasReplay = Order::query()
+            ->where('buyer_id', $buyer->id)
+            ->where('idempotency_key', $validated['idempotency_key'])
+            ->exists();
 
-        if (! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
+        if (! $hasReplay
+            && ($validated['offer_id'] ?? null) === null
+            && ! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
             return redirect()->route('products.show', $product->slug)->with('error', __('This item is no longer available.'));
         }
 
-        $alreadyPlaced = false;
-        $stoppedPromotion = null;
+        $result = $this->createOrder->handle($buyer, $product, $validated);
+        $order = $result['order'];
 
-        try {
-            $order = DB::transaction(function () use ($buyer, $product, $validated, $idempotencyKey, &$stoppedPromotion): Order {
-                $replay = $this->findReplay($buyer->id, $idempotencyKey, $product->id);
-                if ($replay !== null) {
-                    return $replay;
-                }
-
-                $availableProduct = Product::query()
-                    ->availableForPurchase()
-                    ->whereKey($product->id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if ($availableProduct === null) {
-                    abort(409, __('This item is no longer available.'));
-                }
-
-                $orderNumber = $this->generateOrderNumber();
-                $reserved = Product::query()
-                    ->availableForPurchase()
-                    ->whereKey($availableProduct->id)
-                    ->where('title', $availableProduct->title)
-                    ->where('price_minor', $availableProduct->price_minor)
-                    ->update(['reservation_token' => $orderNumber]);
-
-                if ($reserved !== 1) {
-                    abort(409, __('This item is no longer available or its details changed.'));
-                }
-
-                $order = Order::create([
-                    'buyer_id' => $buyer->id,
-                    'order_number' => $orderNumber,
-                    'status' => Order::STATUS_PENDING,
-                    'total_amount_minor' => $availableProduct->price_minor,
-                    'fulfillment_method' => $validated['fulfillment_method'],
-                    'contact_name' => $validated['fulfillment_method'] === Order::FULFILLMENT_CASH_ON_DELIVERY ? ($validated['contact_name'] ?? null) : null,
-                    'contact_phone' => $validated['fulfillment_method'] === Order::FULFILLMENT_CASH_ON_DELIVERY ? ($validated['contact_phone'] ?? null) : null,
-                    'delivery_address' => $validated['fulfillment_method'] === Order::FULFILLMENT_CASH_ON_DELIVERY ? ($validated['delivery_address'] ?? null) : null,
-                    'idempotency_key' => $idempotencyKey,
-                ]);
-
-                $item = OrderItem::create([
-                    'order_id' => $order->id,
-                    'product_id' => $availableProduct->id,
-                    'product_title' => $availableProduct->title,
-                    'price_minor' => $availableProduct->price_minor,
-                    'quantity' => 1,
-                    'seller_status' => OrderItem::SELLER_STATUS_PENDING,
-                    'fulfillment_status' => OrderItem::FULFILLMENT_PENDING,
-                ]);
-
-                OrderItemStatusHistory::create([
-                    'order_id' => $order->id,
-                    'order_item_id' => $item->id,
-                    'actor_id' => $buyer->id,
-                    'actor_role' => 'buyer',
-                    'from_status' => null,
-                    'to_status' => OrderItem::FULFILLMENT_PENDING,
-                    'note' => __('Order placed.'),
-                ]);
-
-                $promotion = ProductPromotion::query()
-                    ->forProduct($availableProduct->id)
-                    ->active()
-                    ->lockForUpdate()
-                    ->first();
-
-                if ($promotion !== null) {
-                    $promotion->stopForOrderAt((int) $order->id, now());
-                    $promotion->save();
-                    $stoppedPromotion = $promotion;
-                }
-
-                return $order;
-            }, attempts: 3);
-
-            $alreadyPlaced = ! $order->wasRecentlyCreated;
-        } catch (QueryException $exception) {
-            if (! $this->isIdempotencyConflict($exception)) {
-                throw $exception;
-            }
-
-            $replay = $this->findReplay($buyer->id, $idempotencyKey, $product->id);
-            if ($replay === null) {
-                throw $exception;
-            }
-            $order = $replay;
-            $alreadyPlaced = true;
-        }
-
-        if (! $alreadyPlaced) {
+        if (! $result['replay']) {
             $buyer->notify(new OrderPlacedNotification($order));
             $order->load('items.product.seller');
             foreach ($order->items as $item) {
                 $item->product->seller?->notify(new NewOrderNotification($order, $item));
             }
-            if ($stoppedPromotion !== null) {
-                $stoppedPromotion->seller?->notify(new PromotionStoppedAfterOrderNotification($stoppedPromotion, $order));
+            if ($result['stoppedPromotion'] !== null) {
+                $result['stoppedPromotion']->seller?->notify(new PromotionStoppedAfterOrderNotification($result['stoppedPromotion'], $order));
             }
         }
 
-        return redirect()->route('orders.show', $order)
-            ->with('status', $alreadyPlaced ? __('This order was already placed.') : __('Order placed successfully.'))
-            ->with('status_key', 'order_placed');
+        $response = redirect()->route('orders.show', $order)
+            ->with('status', $result['replay'] ? __('This order was already placed.') : __('Order placed successfully.'));
+
+        if (! $result['replay']) {
+            $response->with('status_key', 'order_placed');
+        }
+
+        return $response;
     }
 
     public function index(Request $request): View
@@ -174,14 +134,22 @@ class OrderController extends Controller
         $buyer = $request->user();
         $orders = Order::query()
             ->whereBelongsTo($buyer, 'buyer')
-            ->where('status', '!=', Order::STATUS_CANCELLED)
+            ->where(function (Builder $query): void {
+                $query->where('status', '!=', Order::STATUS_CANCELLED)
+                    ->orWhereHas('items', fn (Builder $itemQuery): Builder => $itemQuery->where('fulfillment_status', OrderItem::FULFILLMENT_REJECTED));
+            })
             ->with(['items.product', 'items.statusHistories'])
             ->latest()
             ->orderByDesc('id')
             ->paginate(10);
 
         $emptyMessage = __('You have not placed any orders yet.');
-        if ($orders->isEmpty() && Order::query()->whereBelongsTo($buyer, 'buyer')->where('status', Order::STATUS_CANCELLED)->exists()) {
+        $hiddenCancelled = Order::query()
+            ->whereBelongsTo($buyer, 'buyer')
+            ->where('status', Order::STATUS_CANCELLED)
+            ->whereDoesntHave('items', fn (Builder $itemQuery): Builder => $itemQuery->where('fulfillment_status', OrderItem::FULFILLMENT_REJECTED))
+            ->exists();
+        if ($orders->isEmpty() && $hiddenCancelled) {
             $emptyMessage = __('No active orders to show. Cancelled orders are hidden from this list.');
         }
 
@@ -193,7 +161,28 @@ class OrderController extends Controller
         $order = $this->ownedOrder($request, $order);
         $order->loadMissing(['items.product.seller', 'items.statusHistories.actor']);
 
-        return view('orders.show', ['order' => $order]);
+        $order->items->each(fn (OrderItem $item) => $item->setRelation('order', $order));
+
+        $reviewableItemIds = $order->items
+            ->filter(fn (OrderItem $item): bool => $item->canBeReviewedBy($request->user(), $order))
+            ->pluck('id')
+            ->map(fn (mixed $itemId): int => (int) $itemId)
+            ->all();
+
+        $reviewIdsByItem = SellerReview::query()
+            ->where('buyer_id', $request->user()->id)
+            ->whereIn('order_item_id', $order->items->pluck('id')->all())
+            ->get(['id', 'order_item_id'])
+            ->mapWithKeys(fn (SellerReview $review): array => [
+                (int) $review->order_item_id => (int) $review->id,
+            ])
+            ->all();
+
+        return view('orders.show', [
+            'order' => $order,
+            'reviewableItemIds' => $reviewableItemIds,
+            'reviewIdsByItem' => $reviewIdsByItem,
+        ]);
     }
 
     public function confirmReceived(Request $request, Order $order, OrderItem $orderItem): RedirectResponse
@@ -202,7 +191,9 @@ class OrderController extends Controller
         abort_unless($orderItem->order_id === $ownedOrder->id, 404);
         abort_if($ownedOrder->status === Order::STATUS_CANCELLED, 409, __('Cancelled orders cannot be changed.'));
 
-        DB::transaction(function () use ($request, $ownedOrder, $orderItem): void {
+        $completedItem = null;
+
+        DB::transaction(function () use ($request, $ownedOrder, $orderItem, &$completedItem): void {
             $lockedOrder = Order::query()->whereKey($ownedOrder->id)->lockForUpdate()->firstOrFail();
             abort_if($lockedOrder->status === Order::STATUS_CANCELLED, 409, __('Cancelled orders cannot be changed.'));
 
@@ -211,6 +202,7 @@ class OrderController extends Controller
 
             $from = $item->fulfillmentStatus();
             $item->forceFill([
+                'fulfillment_status' => OrderItem::FULFILLMENT_COMPLETED,
                 'buyer_confirmed_received_at' => now(),
                 'buyer_disputed_at' => null,
                 'buyer_dispute_reason' => null,
@@ -222,14 +214,25 @@ class OrderController extends Controller
                 'actor_id' => $request->user()->id,
                 'actor_role' => 'buyer',
                 'from_status' => $from,
-                'to_status' => $from,
-                'note' => __('Buyer confirmed receipt.'),
+                'to_status' => OrderItem::FULFILLMENT_COMPLETED,
+                'note' => __('Buyer confirmed receipt. Order completed.'),
+                'metadata' => [
+                    'seller_cash_received_at' => optional($item->seller_cash_received_at)?->toIso8601String(),
+                    'buyer_confirmed_received_at' => optional($item->buyer_confirmed_received_at)?->toIso8601String(),
+                ],
             ]);
 
             $ownedOrder->refreshAggregateStatus();
+            $completedItem = $item;
         }, attempts: 3);
 
-        return redirect()->route('orders.show', $ownedOrder)->with('status', __('Thanks. Your receipt confirmation was recorded.'));
+        $completedItem->product?->seller?->notify(new SellerItemCompletedNotification($ownedOrder, $completedItem, 'seller'));
+
+        $message = $ownedOrder->fresh()->status === Order::STATUS_COMPLETED
+            ? __('Receipt confirmed. Your order is complete.')
+            : __('Receipt confirmed. This item is complete.');
+
+        return redirect()->route('orders.show', $ownedOrder)->with('status', $message);
     }
 
     public function reportProblem(Request $request, Order $order, OrderItem $orderItem): RedirectResponse
@@ -274,49 +277,62 @@ class OrderController extends Controller
     public function cancel(Request $request, Order $order): RedirectResponse
     {
         $ownedOrder = $this->ownedOrder($request, $order);
-        $restoredPromotion = null;
+        $restoredPromotions = [];
 
-        DB::transaction(function () use ($ownedOrder, &$restoredPromotion, $request): void {
-            $ownedOrder->loadMissing('items');
-            $orderItem = $ownedOrder->items->first();
-            $product = $orderItem === null ? null : Product::query()->whereKey($orderItem->product_id)->lockForUpdate()->first();
-            $promotion = $orderItem === null ? null : ProductPromotion::query()->forProduct($orderItem->product_id)->stoppedByOrderId((int) $ownedOrder->id)->lockForUpdate()->first();
+        DB::transaction(function () use ($ownedOrder, &$restoredPromotions, $request): void {
+            $lockedOrder = Order::query()
+                ->whereKey($ownedOrder->id)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-            $updated = Order::query()->whereKey($ownedOrder->id)->where('status', Order::STATUS_PENDING)->update(['status' => Order::STATUS_CANCELLED]);
-            if ($updated !== 1) {
+            if ($lockedOrder->status !== Order::STATUS_PENDING) {
                 abort(409, __('Only pending orders can be cancelled.'));
             }
 
-            Product::query()->where('reservation_token', $ownedOrder->order_number)->update(['reservation_token' => null]);
+            $items = OrderItem::query()
+                ->where('order_id', $lockedOrder->id)
+                ->lockForUpdate()
+                ->get();
 
-            if ($orderItem !== null) {
+            $lockedOrder->forceFill(['status' => Order::STATUS_CANCELLED])->save();
+
+            if ($items->isEmpty()) {
+                Product::query()
+                    ->where('reservation_token', $lockedOrder->order_number)
+                    ->update(['reservation_token' => null]);
+
+                return;
+            }
+
+            $restoredPromotionIds = [];
+
+            foreach ($items as $orderItem) {
+                $restoredPromotion = $lockedOrder->releaseReservationForItem($orderItem);
+
+                if ($restoredPromotion !== null && ! in_array($restoredPromotion->id, $restoredPromotionIds, true)) {
+                    $restoredPromotionIds[] = $restoredPromotion->id;
+                    $restoredPromotions[] = $restoredPromotion;
+                }
+
+                $fromStatus = $orderItem->fulfillmentStatus();
+                if ($fromStatus === OrderItem::FULFILLMENT_REJECTED) {
+                    continue;
+                }
+
                 OrderItemStatusHistory::create([
-                    'order_id' => $ownedOrder->id,
+                    'order_id' => $lockedOrder->id,
                     'order_item_id' => $orderItem->id,
                     'actor_id' => $request->user()->id,
                     'actor_role' => 'buyer',
-                    'from_status' => $orderItem->fulfillmentStatus(),
-                    'to_status' => $orderItem->fulfillmentStatus(),
+                    'from_status' => $fromStatus,
+                    'to_status' => $fromStatus,
                     'note' => __('Order cancelled by buyer.'),
                 ]);
             }
-
-            if ($promotion === null || $product === null || $promotion->status !== ProductPromotion::STATUS_STOPPED_SOLD || ! Product::query()->availableForPurchase()->whereKey($product->id)->exists()) {
-                return;
-            }
-
-            $conflict = ProductPromotion::query()->forProduct($product->id)->open()->whereKeyNot($promotion->id)->exists();
-            if ($conflict) {
-                return;
-            }
-
-            $promotion->restoreAfterOrderAt(now());
-            $promotion->save();
-            $restoredPromotion = $promotion;
         }, attempts: 3);
 
         $request->user()->notify(new OrderCancelledNotification($ownedOrder));
-        if ($restoredPromotion !== null) {
+        foreach ($restoredPromotions as $restoredPromotion) {
             $restoredPromotion->seller?->notify(new PromotionResumedNotification($restoredPromotion));
         }
 
@@ -326,36 +342,6 @@ class OrderController extends Controller
     private function publiclyVisibleProduct(Product $product): Product
     {
         return Product::query()->publiclyVisible()->whereKey($product->id)->firstOrFail();
-    }
-
-    private function findReplay(int $buyerId, string $idempotencyKey, int $productId): ?Order
-    {
-        $order = Order::query()->where('buyer_id', $buyerId)->where('idempotency_key', $idempotencyKey)->with('items')->first();
-        if ($order === null) {
-            return null;
-        }
-        if ($order->items->first()?->product_id !== $productId) {
-            abort(409, __('That checkout key was already used for another order.'));
-        }
-
-        return $order;
-    }
-
-    private function isIdempotencyConflict(QueryException $exception): bool
-    {
-        $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
-        $sql = (string) $exception->getSql();
-
-        return str_starts_with($sqlState, '23') && str_contains($sql, 'orders') && str_contains($sql, 'idempotency_key');
-    }
-
-    private function generateOrderNumber(): string
-    {
-        do {
-            $orderNumber = 'RM-'.Str::upper(Str::random(10));
-        } while (Order::query()->where('order_number', $orderNumber)->exists());
-
-        return $orderNumber;
     }
 
     private function ownedOrder(Request $request, Order $order): Order

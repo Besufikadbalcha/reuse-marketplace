@@ -33,6 +33,20 @@
                         </span>
                     @endif
                 </div>
+                @if (($sellerTrustBadges ?? []) !== [])
+                    <div class="mt-4 flex flex-wrap gap-2">
+                        <x-seller-trust-badges :badges="$sellerTrustBadges" />
+                    </div>
+                @endif
+
+                @auth
+                    @if (! $seller->is(auth()->user()) && ! $seller->isAdmin())
+                        <x-button as="a" href="{{ route('reports.sellers.create', $seller) }}" variant="ghost" compact class="-ml-3 mt-2">
+                            <x-info-icon name="flag" class="size-4" />
+                            {{ __('Report seller') }}
+                        </x-button>
+                    @endif
+                @endauth
             </div>
         </div>
 
@@ -47,10 +61,39 @@
             </div>
             <div class="rounded-2xl border border-sage-200 bg-white/70 p-4 dark:border-white/10 dark:bg-forest-900/50 sm:col-span-2 lg:col-span-1">
                 <dt class="text-xs font-semibold uppercase tracking-widest text-forest-600 dark:text-mint-300">{{ __('Ratings & reviews') }}</dt>
-                <dd class="mt-2 text-sm text-forest-700 dark:text-mint-100/80">{{ __('No reviews yet.') }}</dd>
+                <dd class="mt-2 text-sm text-forest-700 dark:text-mint-100/80">
+                    @if ($reviewCount > 0)
+                        <span class="flex flex-wrap items-center gap-2">
+                            <x-badge tone="mint">{{ number_format($averageRating, 1) }} / 5</x-badge>
+                            <span>{{ __(':rating out of 5 from :count reviews', ['rating' => number_format($averageRating, 1), 'count' => $reviewCount]) }}</span>
+                        </span>
+                    @else
+                        {{ __('No reviews yet.') }}
+                    @endif
+                </dd>
             </div>
         </dl>
     </section>
+
+    @if ($reviews->isNotEmpty())
+        <section class="mt-10" aria-labelledby="seller-reviews-heading">
+            <h2 id="seller-reviews-heading" class="text-2xl font-semibold tracking-tight text-forest-900 dark:text-white">{{ __('Buyer reviews') }}</h2>
+            <ul class="mt-5 grid gap-4 sm:grid-cols-2">
+                @foreach ($reviews as $review)
+                    <li class="rounded-2xl border border-sage-200 bg-white/70 p-4 dark:border-white/10 dark:bg-forest-900/50">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <x-badge tone="mint">{{ $review->rating }} / 5</x-badge>
+                            <span class="text-xs text-forest-600 dark:text-mint-300">{{ $review->created_at?->format('M j, Y') }}</span>
+                        </div>
+                        <p class="mt-3 text-sm font-semibold text-forest-900 dark:text-white">{{ $review->buyer?->name ?? __('Member') }}</p>
+                        @if (filled($review->body))
+                            <p class="mt-1 text-sm text-forest-700 dark:text-mint-100/80">{{ $review->body }}</p>
+                        @endif
+                    </li>
+                @endforeach
+            </ul>
+        </section>
+    @endif
 
     <section class="mt-10" aria-labelledby="seller-listings-heading">
         <div class="flex items-end justify-between gap-4">
@@ -63,7 +106,11 @@
         @if ($listings->isNotEmpty())
             <div class="mt-5 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 @foreach ($listings as $listing)
-                    @include('products.partials.card', ['product' => $listing])
+                    @include('products.partials.card', [
+                        'product' => $listing,
+                        'favoriteProductIds' => $favoriteProductIds ?? collect(),
+                        'trustBadgesBySellerId' => $trustBadgesBySellerId ?? [],
+                    ])
                 @endforeach
             </div>
         @else

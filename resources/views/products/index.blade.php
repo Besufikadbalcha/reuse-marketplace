@@ -17,47 +17,52 @@
             'books' => 'book',
             'clothing' => 'shirt',
         ];
-        $heroProduct = $products->getCollection()->first(fn ($product): bool => $product->images->isNotEmpty());
         $heroCarouselItems = $heroShowcaseItems;
+        $resultCountAnnouncement = __('Showing :first to :last of :total items', [
+            'first' => $products->isEmpty() ? 0 : $products->firstItem(),
+            'last' => $products->isEmpty() ? 0 : $products->lastItem(),
+            'total' => $products->total(),
+        ]);
+        $heroShowcaseHasMultipleAds = count($heroCarouselItems) > 1;
+        $heroShowcaseAdStepRem = 16 + 0.5;
+        $heroShowcaseBoardMaxWidthRem = 96 - 4;
+        $heroShowcaseTickerItems = $heroCarouselItems;
+        $heroShowcaseSequenceWidthRem = 0;
+        $heroShowcaseTickerDuration = 0;
 
-        if ($heroCarouselItems === [] && $heroProduct !== null) {
-            $heroCarouselItems = [[
-                'id' => (int) $heroProduct->id,
-                'slug' => (string) $heroProduct->slug,
-                'title' => (string) $heroProduct->title,
-                'imageUrl' => (string) $heroProduct->images->first()?->url(),
-                'imageUrls' => $heroProduct->images
-                    ->map(fn ($image): string => (string) $image->url())
-                    ->all(),
-                'price' => $heroProduct->formattedPrice(),
-                'condition' => $heroProduct->conditionLabel(),
-                'url' => route('products.show', $heroProduct->slug),
-                'priority' => 0,
-            ]];
-        }
+        if ($heroShowcaseHasMultipleAds) {
+            $heroShowcaseBaseWidthRem = count($heroCarouselItems) * $heroShowcaseAdStepRem;
+            $heroShowcaseSequenceCopies = (int) ceil($heroShowcaseBoardMaxWidthRem / $heroShowcaseBaseWidthRem);
+            $heroShowcaseTickerItems = [];
 
-        $heroShowcaseTickerBase = $heroCarouselItems;
-        $heroShowcaseSequenceCopies = 1;
-
-        if ($heroShowcaseTickerBase !== []) {
-            $estimatedAdWidth = 416;
-            $estimatedGap = 8;
-            $estimatedBoardWidth = 1200;
-            $estimatedSequenceWidth = count($heroShowcaseTickerBase) * ($estimatedAdWidth + $estimatedGap);
-
-            $heroShowcaseSequenceCopies = max(1, (int) ceil(($estimatedBoardWidth + $estimatedGap) / $estimatedSequenceWidth));
-        }
-
-        $heroShowcaseTickerItems = [];
-
-        for ($copy = 0; $copy < $heroShowcaseSequenceCopies; $copy++) {
-            foreach ($heroShowcaseTickerBase as $heroShowcaseItem) {
-                $heroShowcaseTickerItems[] = $heroShowcaseItem;
+            for ($copy = 0; $copy < $heroShowcaseSequenceCopies; $copy++) {
+                foreach ($heroCarouselItems as $heroShowcaseItem) {
+                    $heroShowcaseTickerItems[] = $heroShowcaseItem;
+                }
             }
-        }
 
-        $heroShowcaseTickerDuration = max(35, count($heroShowcaseTickerItems) * 9);
+            $heroShowcaseSequenceWidthRem = $heroShowcaseSequenceCopies * $heroShowcaseBaseWidthRem;
+            $heroShowcaseTickerDuration = max(35, (int) round($heroShowcaseSequenceWidthRem / 2));
+        }
     @endphp
+
+    <p class="sr-only" role="status" data-results-announcement data-message="{{ $resultCountAnnouncement }}"></p>
+    <script>
+        (() => {
+            const announcement = document.querySelector('[data-results-announcement]');
+
+            if (! announcement) {
+                return;
+            }
+
+            const message = announcement.dataset.message ?? '';
+
+            announcement.textContent = '';
+            window.setTimeout(() => {
+                announcement.textContent = message;
+            }, 0);
+        })();
+    </script>
 
     @if ($isLandingPage)
         <section class="flex flex-wrap items-end justify-between gap-2" aria-labelledby="home-hero-heading">
@@ -71,27 +76,46 @@
             </div>
         </section>
 
-        @if ($heroCarouselItems !== [])
-            <section class="mt-2" aria-label="{{ __('Featured promotions') }}">
-                <div class="mb-1 flex items-center justify-between gap-2">
-                    <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase leading-none tracking-widest text-forest-600 dark:text-mint-300">
-                        <x-info-icon name="bag" class="size-3.5" />
-                        {{ __('Featured Promotion') }}
-                    </span>
-                </div>
+        <section class="mt-2" aria-label="{{ __('Featured promotions') }}">
+            <div class="mb-1 flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase leading-none tracking-widest text-forest-600 dark:text-mint-300">
+                    <x-info-icon name="bag" class="size-3.5" />
+                    {{ __('Featured Promotion') }}
+                </span>
+            </div>
 
-                <div class="mx-auto w-full" data-hero-showcase-carousel role="group" aria-roledescription="ticker" aria-label="{{ __('Featured promotions') }}">
-                    <div class="relative h-60 touch-pan-y select-none overflow-hidden rounded-3xl bg-sage-100 dark:bg-forest-900 sm:h-64 lg:h-64" data-hero-showcase-board>
+            <div class="mx-auto w-full" data-hero-showcase-carousel role="group" aria-roledescription="{{ $heroShowcaseHasMultipleAds ? 'ticker' : 'group' }}" aria-label="{{ __('Featured promotions') }}">
+                <div class="relative h-60 touch-pan-y select-none overflow-hidden rounded-3xl bg-sage-100 dark:bg-forest-900 sm:h-64 lg:h-64" data-hero-showcase-board>
+                    @if ($heroCarouselItems === [])
+                        <div class="flex h-full w-full items-center justify-center px-4 text-center">
+                            <div class="grid max-w-md gap-3">
+                                <span class="mx-auto grid size-11 place-items-center rounded-2xl bg-white/80 text-forest-700 shadow-sm dark:bg-forest-800/70 dark:text-mint-200">
+                                    <x-info-icon name="bag" class="size-5" />
+                                </span>
+                                <div class="grid gap-1">
+                                    <p class="text-base font-semibold text-forest-900 dark:text-white">{{ __('No featured promotions yet') }}</p>
+                                    <p class="text-sm text-forest-700 dark:text-mint-100/75">
+                                        {{ __('Promote an approved listing to show buyers what you are selling right here.') }}
+                                    </p>
+                                </div>
+                                <div>
+                                    <x-button as="a" href="{{ route('seller.promotions.index') }}" variant="secondary" compact>
+                                        {{ __('Promote a listing') }}
+                                    </x-button>
+                                </div>
+                            </div>
+                        </div>
+                    @else
                         <div
                             data-hero-showcase-ticker
-                            class="hero-promotion-ticker__track flex h-full w-max"
-                            style="animation-duration: {{ $heroShowcaseTickerDuration }}s"
+                            class="{{ $heroShowcaseHasMultipleAds ? 'hero-promotion-ticker__track flex h-full w-max' : 'flex h-full w-full items-center justify-center' }}"
+                            @if ($heroShowcaseHasMultipleAds) style="--hero-promotion-ticker-distance: -{{ $heroShowcaseSequenceWidthRem }}rem; animation-duration: {{ $heroShowcaseTickerDuration }}s" @endif
                         >
-                            @foreach ([$heroShowcaseTickerItems, $heroShowcaseTickerItems] as $heroShowcaseSequence)
+                            @foreach ($heroShowcaseHasMultipleAds ? [$heroShowcaseTickerItems, $heroShowcaseTickerItems] : [$heroShowcaseTickerItems] as $heroShowcaseSequence)
                                 <div
                                     class="flex h-full w-max shrink-0 gap-2 pr-2"
                                     data-hero-showcase-ticker-sequence
-                                    @if ($loop->last) aria-hidden="true" @endif
+                                    @if ($heroShowcaseHasMultipleAds && $loop->last) aria-hidden="true" @endif
                                 >
                                     @foreach ($heroShowcaseSequence as $heroShowcaseAd)
                                         <a
@@ -100,7 +124,7 @@
                                             data-hero-showcase-images='@json($heroShowcaseAd["imageUrls"])'
                                             href="{{ $heroShowcaseAd['url'] }}"
                                             aria-label="{{ __('View :title', ['title' => $heroShowcaseAd['title']]) }}"
-                                            @if ($loop->parent->last) tabindex="-1" @endif
+                                            @if ($heroShowcaseHasMultipleAds && $loop->parent->last) tabindex="-1" @endif
                                             class="relative block h-full w-64 shrink-0 overflow-hidden focus-ring"
                                             draggable="false"
                                         >
@@ -140,10 +164,10 @@
                             @endforeach
                         </div>
                         <span data-hero-showcase-ticker-end aria-hidden="true" class="sr-only"></span>
-                    </div>
+                    @endif
                 </div>
-            </section>
-        @endif
+            </div>
+        </section>
 
         @if ($isLandingPage && $heroCarouselItems !== [])
             <script>
@@ -153,6 +177,9 @@
                     const board = carousel?.querySelector('[data-hero-showcase-board]');
                     const firstSequence = carousel?.querySelector('[data-hero-showcase-ticker-sequence]');
                     const ads = carousel ? Array.from(carousel.querySelectorAll('[data-hero-showcase-ad]')) : [];
+                    const isAnimatedTicker = ads.length > 1 && ticker?.classList.contains('hero-promotion-ticker__track') === true;
+                    const tickerPixelsPerSecond = 32;
+                    let measuredSequenceWidth = 0;
                     let isVisible = true;
                     let isHovered = false;
                     let isFocused = false;
@@ -188,29 +215,31 @@
 
                     const syncTicker = () => {
                         const animation = tickerAnimation();
-
-                        if (! animation) {
-                            return;
-                        }
-
                         const shouldPause = ! isVisible || document.hidden || isHovered || isFocused || isDragging;
+                        const shouldStopMotion = shouldPause || prefersReducedMotion.matches;
 
-                        if (shouldPause) {
-                            animation.pause();
-                            imageTracks.forEach((track) => track.getAnimations().forEach((item) => item.pause()));
-                            return;
+                        if (animation) {
+                            if (shouldStopMotion) {
+                                animation.pause();
+                            } else {
+                                animation.play();
+                            }
                         }
 
-                        animation.play();
                         imageTracks.forEach((track) => {
                             const images = JSON.parse(track.closest('[data-hero-showcase-ad]')?.dataset.heroShowcaseImages || '[]');
+
                             if (images.length < 2) {
                                 return;
                             }
-                            const [item] = track.getAnimations();
-                            if (item) {
-                                item.play();
-                            }
+
+                            track.getAnimations().forEach((item) => {
+                                if (shouldStopMotion) {
+                                    item.pause();
+                                } else {
+                                    item.play();
+                                }
+                            });
                         });
                     };
 
@@ -252,7 +281,37 @@
                         return duration > 0 ? duration : 60000;
                     };
 
-                    const sequenceWidth = () => firstSequence?.getBoundingClientRect().width || ticker.scrollWidth / 2 || 1;
+                    const sequenceWidth = () => measuredSequenceWidth || firstSequence?.getBoundingClientRect().width || ticker.scrollWidth / 2 || 1;
+
+                    const applyTickerTiming = () => {
+                        if (! isAnimatedTicker || ! firstSequence) {
+                            return;
+                        }
+
+                        const renderedWidth = firstSequence.getBoundingClientRect().width;
+
+                        if (renderedWidth <= 0) {
+                            return;
+                        }
+
+                        const animation = tickerAnimation();
+                        const previousDuration = durationMs();
+                        const previousWidth = measuredSequenceWidth || renderedWidth;
+                        const previousOffset = (Number(animation?.currentTime) || 0) / previousDuration * previousWidth;
+                        const duration = Math.max(35000, Math.round(renderedWidth / tickerPixelsPerSecond * 1000));
+
+                        ticker.style.setProperty('--hero-promotion-ticker-distance', `-${renderedWidth}px`);
+                        ticker.style.animationDuration = `${duration}ms`;
+
+                        if (animation) {
+                            const offset = ((previousOffset % renderedWidth) + renderedWidth) % renderedWidth;
+
+                            animation.currentTime = offset / renderedWidth * duration;
+                        }
+
+                        measuredSequenceWidth = renderedWidth;
+                        syncTicker();
+                    };
 
                     const adStepWidth = () => {
                         if (ads.length < 2) {
@@ -394,7 +453,7 @@
                     };
 
                     board?.addEventListener('pointerdown', (event) => {
-                        if (! event.isPrimary || event.target.closest?.('button')) {
+                        if (! isAnimatedTicker || ! event.isPrimary || event.target.closest?.('button')) {
                             return;
                         }
 
@@ -432,6 +491,13 @@
 
                     prefersReducedMotion.addEventListener?.('change', syncTicker);
                     document.addEventListener('visibilitychange', syncTicker);
+                    window.addEventListener('resize', applyTickerTiming);
+
+                    if ('ResizeObserver' in window && firstSequence) {
+                        const resizeObserver = new ResizeObserver(applyTickerTiming);
+
+                        resizeObserver.observe(firstSequence);
+                    }
 
                     if ('IntersectionObserver' in window) {
                         const observer = new IntersectionObserver((entries) => {
@@ -442,6 +508,7 @@
                         observer.observe(carousel);
                     }
 
+                    applyTickerTiming();
                     syncTicker();
                 })();
             </script>
@@ -501,16 +568,26 @@
             <x-alert type="warning" class="mt-6 text-center">
                 <div class="mx-auto flex max-w-xl flex-col items-center gap-3">
                     <h2 class="text-2xl font-semibold">{{ __('No products found') }}</h2>
-                    <p class="text-base text-forest-700 dark:text-mint-100/80">{{ __('Try fewer words or check the spelling.') }}</p>
+
+                    @if (! empty($filters['q']))
+                        <p class="text-base text-forest-700 dark:text-mint-100/80">{{ __('Try fewer words or check the spelling.') }}</p>
+                    @elseif ($activeFilters->isNotEmpty())
+                        <p class="text-base text-forest-700 dark:text-mint-100/80">{{ __('Try removing a filter to see more items.') }}</p>
+                    @else
+                        <p class="text-base text-forest-700 dark:text-mint-100/80">{{ __('No listings are available right now. Please check back soon.') }}</p>
+                    @endif
 
                     @if ($activeFilters->isNotEmpty())
-                        <a href="{{ $clearFiltersUrl }}" class="inline-flex items-center rounded-full bg-forest-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-forest-800 focus-ring dark:bg-mint-300 dark:text-forest-950 dark:hover:bg-mint-200">{{ __('Clear filters') }}</a>
+                        <div class="flex flex-wrap justify-center gap-3">
+                            <a href="{{ $clearFiltersUrl }}" class="inline-flex items-center rounded-full bg-forest-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-forest-800 focus-ring dark:bg-mint-300 dark:text-forest-950 dark:hover:bg-mint-200">{{ __('Clear filters') }}</a>
+                            <a href="{{ route('home') }}" class="inline-flex items-center rounded-full border border-forest-200 bg-white/80 px-4 py-2 text-sm font-semibold text-forest-800 transition hover:bg-white focus-ring dark:border-forest-600 dark:bg-forest-900/60 dark:text-mint-100 dark:hover:bg-forest-800">{{ __('Browse all listings') }}</a>
+                        </div>
                     @endif
                 </div>
             </x-alert>
         @else
             <div class="mt-2">
-                <p class="text-xs text-sage-700 dark:text-mint-100/70">
+                <p class="text-xs text-sage-700 dark:text-mint-100/70" aria-live="polite">
                     {{ __('Showing :first to :last of :total items', ['first' => $products->firstItem(), 'last' => $products->lastItem(), 'total' => $products->total()]) }}
                 </p>
             </div>
@@ -519,6 +596,7 @@
                 @foreach ($products as $product)
                     @include('products.partials.card', [
                         'product' => $product,
+                        'trustBadgesBySellerId' => $trustBadgesBySellerId ?? [],
                     ])
                 @endforeach
             </div>

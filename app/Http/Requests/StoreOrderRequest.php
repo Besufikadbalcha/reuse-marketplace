@@ -53,6 +53,7 @@ class StoreOrderRequest extends FormRequest
                 'max:64',
                 'regex:/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i',
             ],
+            'offer_id' => ['nullable', 'integer', 'min:1'],
             'fulfillment_method' => ['required', Rule::in([Order::FULFILLMENT_PICKUP, Order::FULFILLMENT_CASH_ON_DELIVERY])],
             'contact_name' => ['exclude_unless:fulfillment_method,cash_on_delivery', 'required', 'string', 'max:255'],
             'contact_phone' => ['exclude_unless:fulfillment_method,cash_on_delivery', 'required', 'string', 'max:20', 'regex:/^[0-9+\-\s()]+$/'],

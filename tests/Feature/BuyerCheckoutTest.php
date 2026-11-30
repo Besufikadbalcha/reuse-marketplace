@@ -270,6 +270,21 @@ test('cash on delivery orders require and store contact details', function () {
         ->and($order->delivery_address)->toBe('12 Meskel Square, Addis Ababa');
 });
 
+test('checkout states that no money is paid online and shows the cash flow', function () {
+    $buyer = User::factory()->create();
+    $product = buyerCheckoutProduct(['title' => 'Clarity Checkout Item']);
+
+    $this->actingAs($buyer)
+        ->get(route('checkout.create', $product))
+        ->assertOk()
+        ->assertSee('Cash checkout')
+        ->assertSee('No money has been paid yet.')
+        ->assertSee('You will pay the seller in cash only when the item is collected or delivered. Placing this order does not charge you.')
+        ->assertSee('What happens next')
+        ->assertSee('Seller confirms or rejects')
+        ->assertSee('Buyer confirms receipt');
+});
+
 test('pickup confirmation shows order number total option and payment timing', function () {
     $buyer = User::factory()->create();
     $product = buyerCheckoutProduct(['price_minor' => 123456]);
@@ -287,7 +302,9 @@ test('pickup confirmation shows order number total option and payment timing', f
         ->assertSee('ETB 1,234.56')
         ->assertSee('You chose')
         ->assertSee('Pickup')
-        ->assertSee('When you collect the item from the seller.');
+        ->assertSee('When you collect the item from the seller.')
+        ->assertSee('Placing this order did not charge you. Pay cash only at handover.')
+        ->assertSee('Next step:');
 });
 
 test('cash on delivery confirmation shows payment due on delivery', function () {

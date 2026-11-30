@@ -1,14 +1,19 @@
 <?php
 
 use App\Models\Category;
+use App\Models\Conversation;
+use App\Models\Favorite;
+use App\Models\Message;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\ProductPromotion;
 use App\Models\PromotionPaymentSubmission;
+use App\Models\Report;
 use App\Models\User;
 use Database\Seeders\AdminUserSeeder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 
@@ -790,4 +795,141 @@ test('archived approved listings disappear from public surfaces but remain in th
         ->assertOk()
         ->assertSee('This listing is archived and hidden from the public catalog.')
         ->assertDontSee('View public listing');
+});
+
+test('an admin can archive their own listing', function () {
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()
+        ->for($admin, 'seller')
+        ->approved()
+        ->create(['title' => 'Admin Owned Archive']);
+
+    $this->actingAs($admin)
+        ->delete(route('admin.products.destroy', $product))
+        ->assertRedirect(route('admin.products.index'))
+        ->assertSessionHas('status', 'Listing Admin Owned Archive deleted.');
+
+    $archivedProduct = $product->fresh();
+
+    expect($archivedProduct->archived_at)->not->toBeNull()
+        ->and($archivedProduct->status)->toBe(Product::STATUS_APPROVED)
+        ->and($archivedProduct->seller_id)->toBe($admin->id);
+
+    $this->get(route('products.show', $product->slug))->assertNotFound();
+});
+
+test('an admin can restore their own archived listing', function () {
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()
+        ->for($admin, 'seller')
+        ->approved()
+        ->archived()
+        ->create(['title' => 'Admin Owned Restore']);
+
+    $this->actingAs($admin)
+        ->post(route('admin.products.restore', $product))
+        ->assertRedirect(route('admin.products.index'))
+        ->assertSessionHas('status', 'Listing Admin Owned Restore restored.');
+
+    $restoredProduct = $product->fresh();
+
+    expect($restoredProduct->archived_at)->toBeNull()
+        ->and($restoredProduct->status)->toBe(Product::STATUS_APPROVED)
+        ->and($restoredProduct->seller_id)->toBe($admin->id);
+
+    $this->get(route('products.show', $product->slug))->assertOk();
+});
+
+test('archiving a listing preserves reports favorites conversations and messages', function () {
+    $admin = User::factory()->admin()->create();
+    $seller = User::factory()->create();
+    $buyer = User::factory()->create();
+    $product = Product::factory()
+        ->for($seller, 'seller')
+        ->approved()
+        ->create(['title' => 'History Keeping Listing']);
+
+    $reportId = DB::table('product_reports')->insertGetId([
+        'reporter_id' => $buyer->id,
+        'product_id' => $product->id,
+        'reason' => Report::REASON_OTHER,
+        'status' => Report::STATUS_OPEN,
+        'open_token' => 'product:'.$product->id,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    $favorite = Favorite::factory()
+        ->for($buyer, 'user')
+        ->for($product, 'product')
+        ->create();
+    $conversation = Conversation::factory()
+        ->for($buyer, 'buyer')
+        ->for($seller, 'seller')
+        ->for($product, 'product')
+        ->create();
+    $message = Message::factory()
+        ->for($conversation, 'conversation')
+        ->for($buyer, 'sender')
+        ->create();
+
+    $this->actingAs($admin)
+        ->delete(route('admin.products.destroy', $product))
+        ->assertRedirect(route('admin.products.index'));
+
+    $this->assertDatabaseHas('product_reports', [
+        'id' => $reportId,
+        'product_id' => $product->id,
+    ]);
+
+    expect($product->fresh()->isArchived())->toBeTrue()
+        ->and($favorite->fresh())->not->toBeNull()
+        ->and($conversation->fresh())->not->toBeNull()
+        ->and($message->fresh())->not->toBeNull();
+});
+
+test('the moderation gate requires an active administrator', function () {
+    $archivedAdmin = User::factory()->admin()->archived()->create();
+
+    expect(Gate::forUser($archivedAdmin)->allows('moderateProducts'))->toBeFalse();
+});
+
+test('an admin cannot restore archived listings that are rejected reserved sold or seller archived', function (callable $prepare) {
+    $admin = User::factory()->admin()->create();
+    $seller = User::factory()->create();
+    $product = Product::factory()
+        ->for($seller, 'seller')
+        ->approved()
+        ->archived()
+        ->create(['title' => 'Guarded Restore Listing']);
+    $prepare($product);
+
+    $this->actingAs($admin)
+        ->post(route('admin.products.restore', $product))
+        ->assertSessionHas('error', 'This listing cannot be restored while it is rejected, reserved, sold, or hidden by its seller.');
+
+    expect($product->fresh()->isArchived())->toBeTrue();
+})->with([
+    'rejected' => [fn (Product $product): bool => (bool) $product->forceFill(['status' => Product::STATUS_REJECTED])->save()],
+    'reserved' => [fn (Product $product): bool => (bool) $product->forceFill(['reservation_token' => 'reservation-token'])->save()],
+    'sold' => [function (Product $product): void {
+        $order = Order::factory()->completed()->create();
+
+        OrderItem::factory()->for($order)->for($product, 'product')->create();
+    }],
+    'seller archived' => [fn (Product $product): bool => (bool) $product->forceFill(['seller_archived_at' => now()])->save()],
+]);
+
+test('an admin can restore an archived listing whose only orders were cancelled', function () {
+    $admin = User::factory()->admin()->create();
+    $product = Product::factory()->approved()->archived()->create(['title' => 'Cancelled Order Restore']);
+    $order = Order::factory()->cancelled()->create();
+
+    OrderItem::factory()->for($order)->for($product, 'product')->create();
+
+    $this->actingAs($admin)
+        ->post(route('admin.products.restore', $product))
+        ->assertRedirect(route('admin.products.index'))
+        ->assertSessionHas('status', 'Listing Cancelled Order Restore restored.');
+
+    expect($product->fresh()->isArchived())->toBeFalse();
 });

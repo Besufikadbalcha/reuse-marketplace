@@ -56,26 +56,26 @@
             />
 
             <div
-                id="filter-location-options"
-                role="listbox"
                 hidden
+                data-location-panel
                 class="absolute inset-x-0 top-full z-50 mt-1 max-h-[9.25rem] overflow-y-auto overscroll-contain rounded-xl border border-sage-200 bg-white/95 p-1 shadow-soft backdrop-blur-xl dark:border-white/15 dark:bg-forest-900/95"
             >
-                @forelse ($locations as $locationOption)
-                    <button
-                        type="button"
-                        role="option"
-                        data-location-option
-                        data-location-name="{{ $locationOption->name }}"
-                        aria-selected="{{ old('location', $filters['location']) === $locationOption->name ? 'true' : 'false' }}"
-                        class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs leading-4 font-medium text-forest-800 transition hover:bg-sage-100 focus-ring dark:text-mint-100 dark:hover:bg-forest-800"
-                    >
-                        <span class="min-w-0 truncate">{{ $locationOption->name }}</span>
-                        <span class="shrink-0 tabular-nums text-sage-700 dark:text-mint-100/70">{{ $locationCounts->get($locationOption->id, 0) }}</span>
-                    </button>
-                @empty
-                    <p data-location-empty class="px-2.5 py-1.5 text-xs leading-4 text-sage-700 dark:text-mint-100/70">{{ __('No locations found') }}</p>
-                @endforelse
+                <div id="filter-location-options" role="listbox" aria-label="{{ __('Location') }}">
+                    @foreach ($locations as $locationOption)
+                        <button
+                            type="button"
+                            role="option"
+                            data-location-option
+                            data-location-name="{{ $locationOption->name }}"
+                            aria-selected="{{ old('location', $filters['location']) === $locationOption->name ? 'true' : 'false' }}"
+                            class="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs leading-4 font-medium text-forest-800 transition hover:bg-sage-100 focus-ring dark:text-mint-100 dark:hover:bg-forest-800"
+                        >
+                            <span class="min-w-0 truncate">{{ $locationOption->name }}</span>
+                            <span class="shrink-0 tabular-nums text-sage-700 dark:text-mint-100/70">{{ $locationCounts->get($locationOption->id, 0) }}</span>
+                        </button>
+                    @endforeach
+                </div>
+                <p data-location-empty hidden class="px-2.5 py-1.5 text-xs leading-4 text-sage-700 dark:text-mint-100/70">{{ __('No locations found') }}</p>
             </div>
         </div>
     </div>
@@ -163,11 +163,12 @@
         }
 
         const input = root.querySelector('input[name="location"]');
-        const panel = root.querySelector('[role="listbox"]');
+        const panel = root.querySelector('[data-location-panel]');
+        const listbox = root.querySelector('[role="listbox"]');
         const options = Array.from(root.querySelectorAll('[data-location-option]'));
         const emptyMessage = root.querySelector('[data-location-empty]');
 
-        if (! input || ! panel) {
+        if (! input || ! panel || ! listbox) {
             return;
         }
 
@@ -175,18 +176,32 @@
 
         const visibleOptions = () => options.filter((option) => ! option.hidden);
 
+        const clearActiveOption = () => {
+            options.forEach((option) => {
+                option.classList.remove('bg-sage-100', 'dark:bg-forest-800');
+                option.setAttribute('aria-selected', 'false');
+            });
+
+            input.removeAttribute('aria-activedescendant');
+        };
+
+        const syncSelectedOption = () => {
+            const selectedName = input.value.trim();
+
+            options.forEach((option) => {
+                option.setAttribute('aria-selected', option.dataset.locationName === selectedName ? 'true' : 'false');
+            });
+        };
+
         const setOpen = (open) => {
             panel.hidden = ! open;
             input.setAttribute('aria-expanded', open ? 'true' : 'false');
 
             if (! open) {
+                clearActiveOption();
                 activeIndex = -1;
-                input.removeAttribute('aria-activedescendant');
+                syncSelectedOption();
             }
-        };
-
-        const clearActiveOption = () => {
-            options.forEach((option) => option.classList.remove('bg-sage-100', 'dark:bg-forest-800'));
         };
 
         const setActiveOption = (index) => {
@@ -201,6 +216,7 @@
 
             const activeOption = visible[activeIndex];
             activeOption.classList.add('bg-sage-100', 'dark:bg-forest-800');
+            activeOption.setAttribute('aria-selected', 'true');
             activeOption.scrollIntoView({ block: 'nearest' });
             input.setAttribute('aria-activedescendant', activeOption.id);
         };
@@ -224,7 +240,7 @@
 
             clearActiveOption();
             activeIndex = -1;
-            input.removeAttribute('aria-activedescendant');
+            syncSelectedOption();
             setOpen(true);
         };
 
@@ -235,6 +251,7 @@
                 item.setAttribute('aria-selected', item === option ? 'true' : 'false');
             });
 
+            input.focus();
             setOpen(false);
         };
 
@@ -312,21 +329,41 @@
 
         let debounceTimer = null;
         let requestController = null;
+        let requestSequence = 0;
         let options = [];
         let activeIndex = -1;
 
+        const clearActiveOption = () => {
+            options.forEach((option) => {
+                option.classList.remove('bg-sage-100', 'dark:bg-forest-800');
+                option.setAttribute('aria-selected', 'false');
+            });
+        };
+
+        const cancelPendingSuggestions = () => {
+            window.clearTimeout(debounceTimer);
+            debounceTimer = null;
+            requestSequence += 1;
+
+            if (requestController) {
+                requestController.abort();
+                requestController = null;
+            }
+        };
+
         const setOpen = (open) => {
+            if (! open) {
+                cancelPendingSuggestions();
+            }
+
             panel.hidden = ! open;
             input.setAttribute('aria-expanded', open ? 'true' : 'false');
 
             if (! open) {
+                clearActiveOption();
                 activeIndex = -1;
                 input.removeAttribute('aria-activedescendant');
             }
-        };
-
-        const clearActiveOption = () => {
-            options.forEach((option) => option.classList.remove('bg-sage-100', 'dark:bg-forest-800'));
         };
 
         const selectOption = (option) => {
@@ -347,6 +384,7 @@
 
             const option = options[activeIndex];
             option.classList.add('bg-sage-100', 'dark:bg-forest-800');
+            option.setAttribute('aria-selected', 'true');
             option.scrollIntoView({ block: 'nearest' });
             input.setAttribute('aria-activedescendant', option.id);
         };
@@ -395,6 +433,8 @@
         };
 
         const loadSuggestions = async () => {
+            cancelPendingSuggestions();
+
             const term = input.value.trim();
 
             if (term.length < 2) {
@@ -403,11 +443,10 @@
                 return;
             }
 
-            if (requestController) {
-                requestController.abort();
-            }
+            const sequence = ++requestSequence;
+            const controller = new AbortController();
 
-            requestController = new AbortController();
+            requestController = controller;
 
             const params = new URLSearchParams(new FormData(form));
             params.set('q', term);
@@ -420,8 +459,12 @@
             try {
                 const response = await fetch(`${url}?${params.toString()}`, {
                     headers: { Accept: 'application/json' },
-                    signal: requestController.signal,
+                    signal: controller.signal,
                 });
+
+                if (sequence !== requestSequence) {
+                    return;
+                }
 
                 if (! response.ok) {
                     setOpen(false);
@@ -430,16 +473,21 @@
                 }
 
                 const payload = await response.json();
+
+                if (sequence !== requestSequence) {
+                    return;
+                }
+
                 render(Array.isArray(payload.data) ? payload.data : []);
             } catch (error) {
-                if (error.name !== 'AbortError') {
+                if (error.name !== 'AbortError' && sequence === requestSequence) {
                     setOpen(false);
                 }
             }
         };
 
         const scheduleSuggestions = () => {
-            window.clearTimeout(debounceTimer);
+            cancelPendingSuggestions();
             debounceTimer = window.setTimeout(loadSuggestions, 250);
         };
 

@@ -25,6 +25,15 @@
             @enderror
         </div>
 
+        <section aria-labelledby="listing-guidance-heading" class="rounded-2xl border border-sage-200 bg-sage-50/70 p-4 dark:border-white/10 dark:bg-forest-900/50">
+            <h2 id="listing-guidance-heading" class="text-xs font-semibold uppercase tracking-widest text-forest-700 dark:text-mint-200">{{ __('Listing guidance') }}</h2>
+            <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-forest-700 dark:text-mint-100/80">
+                <li>{{ __('Describe the exact condition, including scratches, wear, defects, and missing parts.') }}</li>
+                <li>{{ __('Add clear photos of the item from several angles before submitting.') }}</li>
+                <li>{{ __('State the pickup or delivery location accurately.') }}</li>
+            </ul>
+        </section>
+
         <div class="grid gap-6 sm:grid-cols-2">
             <x-field
                 name="price"
